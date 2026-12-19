@@ -1,0 +1,45 @@
+name: デイトレ場中の更新（30分ごと）
+
+on:
+  schedule:
+    - cron: "15,45 0-5 * * 1-5"   # 平日 9:15〜14:45 JST（30分ごと）
+    - cron: "15 6 * * 1-5"        # 平日 15:15 JST
+  push:
+    branches: [main]
+    paths: [.github/workflows/trade_live.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: trade-live
+  cancel-in-progress: true        # 遅れて重なった時は新しい方だけ実行
+
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: デイトレ監視リストの当日の値動きを判定
+        timeout-minutes: 10
+        run: python trade.py live
+
+      - name: 結果をコミット
+        run: |
+          git config user.name "screener-bot"
+          git config user.email "bot@users.noreply.github.com"
+          for f in trade_live.json docs/trade_live.json; do if [ -f "$f" ]; then git add "$f"; fi; done
+          git diff --cached --quiet && exit 0
+          git commit -m "live: $(TZ=Asia/Tokyo date +'%Y-%m-%d %H:%M')"
+          for i in 1 2 3 4 5; do git pull --rebase origin ${{ github.ref_name }} && git push && exit 0; sleep $((i*7)); done
+          exit 1

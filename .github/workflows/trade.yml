@@ -1,0 +1,58 @@
+name: トレード候補の更新（毎日16時）
+
+on:
+  schedule:
+    - cron: "0 7 * * 1-5"    # 平日 16:00 JST（大引け15:30の後）。GitHubの混雑で10〜30分遅れることがあります
+  push:
+    branches: [main]
+    paths: [trade.py, .github/workflows/trade.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: trade-daily
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: 銘柄一覧の保存分を復元
+        uses: actions/cache/restore@v5
+        with:
+          path: cache/universe_jp.json
+          key: trade-uni-${{ github.run_id }}
+          restore-keys: trade-uni-
+
+      - run: pip install -r requirements.txt
+
+      - name: 全上場株の日足からトレード候補を判定
+        timeout-minutes: 45
+        run: python trade.py daily
+
+      - name: 銘柄一覧を保存
+        if: always()
+        uses: actions/cache/save@v5
+        with:
+          path: cache/universe_jp.json
+          key: trade-uni-${{ github.run_id }}
+
+      - name: 結果をコミット
+        run: |
+          git config user.name "screener-bot"
+          git config user.email "bot@users.noreply.github.com"
+          for f in trade.json docs/trade.json; do if [ -f "$f" ]; then git add "$f"; fi; done
+          git diff --cached --quiet && exit 0
+          git commit -m "trade: $(TZ=Asia/Tokyo date +'%Y-%m-%d %H:%M')"
+          for i in 1 2 3 4 5; do git pull --rebase origin ${{ github.ref_name }} && git push && exit 0; sleep $((i*7)); done
+          exit 1

@@ -1,0 +1,293 @@
+# -*- coding: utf-8 -*-
+"""トレード候補の自動判定（短期売買の候補探し）
+
+  python trade.py daily   … 毎日16時（大引け後）。全上場株の日足から
+                            ・スイング：上昇トレンド中の25日線タッチ（押し目・反発確認）
+                            ・初動：60日高値ブレイク／25日線上抜け（出来高増加つき）
+                            ・デイトレ監視リスト：売買代金が大きく値幅も大きい銘柄（翌日用）
+                            を trade.json に保存
+  python trade.py live    … 場中30分ごと。監視リストの5分足から当日の勢いを trade_live.json に保存
+
+データは Yahoo Finance（yfinance）。場中のデータは約20分遅れです。
+本スクリプトは候補を機械的に抽出するだけで、売買を勧めるものではありません。
+"""
+import json, math, os, sys, time, datetime as dt
+from pathlib import Path
+
+import pandas as pd
+import yfinance as yf
+
+import screen  # 上場銘柄一覧の取得・ログ・再試行を共用
+
+BASE = Path("docs") if Path("docs/index.html").exists() else Path(".")
+OUT_DAILY = BASE / "trade.json"
+OUT_LIVE = BASE / "trade_live.json"
+JST = dt.timezone(dt.timedelta(hours=9))
+log = screen.log
+
+SWING_MIN_TV = float(os.getenv("SWING_MIN_TV") or 1e8)     # スイング：20日平均売買代金 1億円以上
+DAY_MIN_TV = float(os.getenv("DAY_MIN_TV") or 5e8)         # デイトレ：5億円以上
+DAY_MIN_ATR = float(os.getenv("DAY_MIN_ATR") or 2.5)       # デイトレ：1日の平均値幅 2.5%以上
+WATCH_N = int(os.getenv("WATCH_N") or 150)
+LIST_N = 60
+MIN_PRICE = 100
+
+
+def r(v, nd=None):
+    """JSON用に丸める（NaN・無限大は None）"""
+    if v is None:
+        return None
+    try:
+        v = float(v)
+    except Exception:
+        return None
+    if not math.isfinite(v):
+        return None
+    if nd is None:
+        nd = 1 if abs(v) < 1000 else 0
+    v = round(v, nd)
+    return int(v) if nd == 0 else v
+
+
+def _frame(data, t):
+    d = data[t] if isinstance(data.columns, pd.MultiIndex) else data
+    d = d[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close"])
+    return d[d["Close"] > 0]
+
+
+def download(tickers, **kw):
+    """一括取得。取れなかった銘柄は小分けで1回だけ取り直す"""
+    out = {}
+
+    def chunk(ts, label):
+        data = screen.retry(lambda: yf.download(ts, group_by="ticker", auto_adjust=False, actions=False,
+                                                threads=True, progress=False, **kw), label=label)
+        if data is None or data.empty:
+            return
+        for t in ts:
+            try:
+                d = _frame(data, t)
+                if len(d):
+                    out[t] = d
+            except Exception:
+                pass
+
+    for i in range(0, len(tickers), 200):
+        chunk(tickers[i:i + 200], f"取得 {i}")
+        time.sleep(1)
+    miss = [t for t in tickers if t not in out]
+    if miss and len(miss) < len(tickers):
+        log(f"取り直し：{len(miss)}銘柄")
+        time.sleep(20)
+        for i in range(0, len(miss), 50):
+            chunk(miss[i:i + 50], f"取り直し {i}")
+            time.sleep(3)
+    log(f"取得 {len(out)} / {len(tickers)} 銘柄")
+    return out
+
+
+def short_market(m):
+    m = str(m)
+    for k in ("プライム", "スタンダード", "グロース"):
+        if k in m:
+            return k
+    return m[:6]
+
+
+# ---------- 日足の判定 ----------
+def analyze(d):
+    """1銘柄の日足から指標とシグナルを計算。条件に合わなければ None"""
+    if len(d) < 90:
+        return None
+    o, h, l, c, v = (d[k].astype(float) for k in ("Open", "High", "Low", "Close", "Volume"))
+    v = v.fillna(0)
+    ma25, ma75 = c.rolling(25).mean(), c.rolling(75).mean()
+    tv = (c * v).rolling(20).mean()                         # 20日平均の売買代金
+    v20 = v.shift(1).rolling(20).mean()                     # 当日を除く20日平均の出来高
+    tr = pd.concat([h - l, (h - c.shift(1)).abs(), (l - c.shift(1)).abs()], axis=1).max(axis=1)
+    atr = (tr.rolling(14).mean() / c * 100)
+    C, O, H, L = c.iloc[-1], o.iloc[-1], h.iloc[-1], l.iloc[-1]
+    M25, M75 = ma25.iloc[-1], ma75.iloc[-1]
+    if not all(map(math.isfinite, (C, M25, M75))) or C < MIN_PRICE:
+        return None
+    TV, ATR = tv.iloc[-1], atr.iloc[-1]
+    VR = v.iloc[-1] / v20.iloc[-1] if v20.iloc[-1] > 0 else None
+    slope25 = (M25 / ma25.iloc[-6] - 1) * 100
+    slope75 = (M75 / ma75.iloc[-6] - 1) * 100
+    d25 = (C / M25 - 1) * 100
+    prev = c.iloc[-2]
+    up = M25 > M75 and slope25 > 0 and slope75 >= 0
+    trend = "上昇" if up else ("下降" if M25 < M75 and slope25 < 0 else "横ばい")
+    hi60 = h.iloc[-61:-1].max()
+    base = {
+        "c": r(C), "chg": r((C / prev - 1) * 100, 2), "ma25": r(M25), "ma75": r(M75), "d25": r(d25, 1),
+        "s25": r(slope25, 2), "vr": r(VR, 2), "tv": r(TV / 1e8, 1), "atr": r(ATR, 2), "trend": trend,
+        "h": r(H), "l": r(L), "v20": r(v20.iloc[-1], 0), "hi60": r(hi60),
+    }
+    res = {"base": base, "swing": None, "brk": None, "day": None}
+
+    # スイング：上昇トレンド中に25日線まで押した
+    if up and TV >= SWING_MIN_TV:
+        touched = bool((l.iloc[-3:] <= ma25.iloc[-3:] * 1.01).any())
+        above_before = (c.iloc[-20:-3] / ma25.iloc[-20:-3]).max() >= 1.03
+        if touched and above_before and C >= M25 * 0.98:
+            stop = M25 * 0.97
+            confirmed = C > M25 and C > h.iloc[-2] and C >= O
+            tgt = h.iloc[-60:].max()
+            tgt = tgt if tgt > C * 1.02 else None
+            rr = (tgt - C) / (C - stop) if tgt and C > stop else None
+            res["swing"] = {"sig": "反発確認" if confirmed else "押し目", "stop": r(stop), "tgt": r(tgt), "rr": r(rr, 1)}
+
+    # 初動：60日高値ブレイク（出来高2倍以上）／25日線上抜け（出来高1.5倍以上）
+    if TV >= SWING_MIN_TV and VR is not None:
+        if C > hi60 and VR >= 2 and C >= O and d25 <= 15 and slope25 >= 0:
+            res["brk"] = {"sig": "高値ブレイク", "stop": r(max(hi60 * 0.97, M25)), "line": r(hi60)}
+        elif c.iloc[-2] <= ma25.iloc[-2] and C > M25 and VR >= 1.5 and C > O and M25 >= ma25.iloc[-2] and M25 >= M75 * 0.97:
+            res["brk"] = {"sig": "25日線上抜け", "stop": r(min(L, M25 * 0.97)), "line": r(M25)}
+
+    # デイトレ監視：売買代金と値幅の両方が大きい
+    if TV >= DAY_MIN_TV and ATR >= DAY_MIN_ATR:
+        res["day"] = {"score": r(ATR * math.sqrt(TV / 1e8), 2)}
+
+    if res["swing"] or res["brk"] or res["day"]:
+        n = 60
+        res["spark"] = {"c": [r(x) for x in c.iloc[-n:]], "m": [r(x) for x in ma25.iloc[-n:]]}
+        return res
+    return None
+
+
+def daily():
+    t0 = time.time()
+    uni = screen.load_universe()
+    uni["yft"] = uni["code"].astype(str) + ".T"
+    info = {row.yft: row for row in uni.itertuples()}
+    data = download(list(info), period="1y", interval="1d")
+    swing, brk, day, asof = [], [], [], None
+    for t, d in data.items():
+        try:
+            a = analyze(d)
+        except Exception as e:
+            log(f"{t}: 計算できません {str(e)[:80]}")
+            continue
+        last = d.index[-1]
+        asof = max(asof, last) if asof is not None else last
+        if not a:
+            continue
+        row = info[t]
+        item = {"code": str(row.code), "name": str(row.name), "sector": str(row.sector),
+                "mkt": short_market(row.market), "date": str(last)[:10], **a["base"], "spark": a["spark"]}
+        if a["swing"]:
+            swing.append({**item, **a["swing"]})
+        if a["brk"]:
+            brk.append({**item, **a["brk"]})
+        if a["day"]:
+            day.append({**item, **a["day"], "tags": [x for x, ok in (("押し目", a["swing"]), (a["brk"] and a["brk"]["sig"], a["brk"])) if ok]})
+    # 最新の営業日のデータだけ（取引が止まっている銘柄を除く）
+    asof_s = str(asof)[:10] if asof is not None else None
+    keep = lambda xs: [x for x in xs if x["date"] == asof_s]
+    swing = sorted(keep(swing), key=lambda x: (x["sig"] != "反発確認", -(x["rr"] or 0), -(x["s25"] or 0)))[:LIST_N]
+    brk = sorted(keep(brk), key=lambda x: -(x["vr"] or 0))[:LIST_N]
+    day = sorted(keep(day), key=lambda x: -x["score"])[:WATCH_N]
+    out = {"updated": dt.datetime.now(JST).strftime("%Y-%m-%d %H:%M"), "asof": asof_s,
+           "scanned": len(data), "universe": int(len(uni)),
+           "params": {"swing_min_tv": SWING_MIN_TV, "day_min_tv": DAY_MIN_TV, "day_min_atr": DAY_MIN_ATR},
+           "swing": swing, "breakout": brk, "daywatch": day}
+    save(OUT_DAILY, out)
+    log(f"完了：スイング{len(swing)}・初動{len(brk)}・デイトレ監視{len(day)}（{asof_s}、{(time.time() - t0) / 60:.1f}分）")
+
+
+# ---------- 場中の判定 ----------
+SESSION_MIN = 150 + 180          # 前場 9:00-11:30、後場 12:30-15:30
+
+
+def elapsed_min(ts):
+    m = ts.hour * 60 + ts.minute + 5                     # 5分足は始まりの時刻なので5分足す
+    am = min(max(m - 540, 0), 150)
+    pm = min(max(m - 750, 0), 180)
+    return am + pm
+
+
+def live():
+    if not OUT_DAILY.exists():
+        log("trade.json がありません。先に daily を実行してください")
+        return
+    base = json.loads(OUT_DAILY.read_text(encoding="utf-8"))
+    watch = {x["code"] + ".T": x for x in base.get("daywatch", [])}
+    if not watch:
+        log("デイトレ監視リストが空です")
+        return
+    data = download(list(watch), period="1d", interval="5m")
+    items, last_ts = [], None
+    for t, d in data.items():
+        try:
+            idx = d.index.tz_convert(JST) if d.index.tz is not None else d.index.tz_localize("UTC").tz_convert(JST)
+            d = d.set_axis(idx)
+            day0 = idx[-1].date()
+            d = d[[x.date() == day0 for x in d.index]]
+            if d.empty:
+                continue
+            w = watch[t]
+            prev = w["c"]
+            O, H, L, C = float(d["Open"].iloc[0]), float(d["High"].max()), float(d["Low"].min()), float(d["Close"].iloc[-1])
+            V = float(d["Volume"].fillna(0).sum())
+            tp = (d["High"] + d["Low"] + d["Close"]) / 3
+            vw = (tp * d["Volume"].fillna(0)).cumsum() / d["Volume"].fillna(0).cumsum().replace(0, float("nan"))
+            VW = float(vw.iloc[-1]) if math.isfinite(vw.iloc[-1]) else C
+            el = elapsed_min(idx[-1])
+            pace = V / (w["v20"] * el / SESSION_MIN) if w.get("v20") and el > 0 else None
+            pos = (C - L) / (H - L) if H > L else 0.5
+            tags = []
+            if w.get("h") and C > w["h"]:
+                tags.append("前日高値超え")
+            if w.get("l") and C < w["l"]:
+                tags.append("前日安値割れ")
+            if pace and pace >= 2:
+                tags.append("出来高急増")
+            tags.append("VWAP上" if C >= VW else "VWAP下")
+            if pos >= 0.8 and C > prev:
+                tags.append("高値圏")
+            gap = (O / prev - 1) * 100
+            if gap >= 2:
+                tags.append("ギャップアップ")
+            elif gap <= -2:
+                tags.append("ギャップダウン")
+            items.append({"code": w["code"], "name": w["name"], "sector": w["sector"], "mkt": w["mkt"],
+                          "c": r(C), "prev": prev, "chg": r((C / prev - 1) * 100, 2), "gap": r(gap, 2),
+                          "rng": r((H - L) / prev * 100, 2), "pace": r(pace, 2), "vwd": r((C / VW - 1) * 100, 2),
+                          "o": r(O), "hi": r(H), "lo": r(L), "vw": r(VW), "tv": r(C * V / 1e8, 1),
+                          "atr": w.get("atr"), "trend": w.get("trend"), "tags": tags,
+                          "spark": {"c": [r(x) for x in d["Close"]], "m": [r(x) for x in vw]}})
+            last_ts = max(last_ts, idx[-1]) if last_ts is not None else idx[-1]
+        except Exception as e:
+            log(f"{t}: 計算できません {str(e)[:80]}")
+    now = dt.datetime.now(JST)
+    asof = (last_ts + dt.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M") if last_ts is not None else None
+    is_today = last_ts is not None and last_ts.date() == now.date()
+    items.sort(key=lambda x: -((x["pace"] or 0) * max(x["chg"] or 0, 0.1)))
+    out = {"updated": now.strftime("%Y-%m-%d %H:%M"), "asof": asof, "open": bool(is_today and elapsed_min(now) < SESSION_MIN),
+           "watch_from": base.get("asof"), "count": len(items), "items": items}
+    save(OUT_LIVE, out)
+    log(f"完了：{len(items)}銘柄（{asof} 時点）")
+
+
+def save(path, obj):
+    obj = screen.scrub(obj)
+    old = None
+    if path.exists():
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            old = None
+    # データの時点が前回と同じなら書き換えない（休日・昼休みに無駄なコミットをしない）
+    if old and old.get("asof") == obj.get("asof") and {k: v for k, v in old.items() if k != "updated"} == {k: v for k, v in obj.items() if k != "updated"}:
+        log("前回と同じデータのため保存しません")
+        return
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+    tmp.replace(path)
+    log(f"保存：{path}（{path.stat().st_size // 1024}KB）")
+
+
+if __name__ == "__main__":
+    mode = (sys.argv[1] if len(sys.argv) > 1 else "daily").lower()
+    {"daily": daily, "live": live}[mode]()
