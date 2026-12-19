@@ -24,7 +24,7 @@ OUT_DAILY = BASE / "trade.json"
 OUT_LIVE = BASE / "trade_live.json"
 OUT_QUOTES = BASE / "trade_quotes.json"
 QUOTE_DAYS = 15          # デモ記録の判定用に、直近15営業日の高値・安値・終値を残す
-QUOTE_KEEP = 45          # 候補に出てから45日（約1か月半）は株価を残す
+QUOTE_KEEP = 75          # 候補に出てから75日（最長8週間の保有＋余裕）は株価を残す
 JST = dt.timezone(dt.timedelta(hours=9))
 log = screen.log
 
@@ -114,7 +114,7 @@ def corr_ref(c, ref_ret, n=60):
     return float(j.iloc[:, 0].corr(j.iloc[:, 1]))
 
 
-def analyze(d, ref_ret=None):
+def analyze(d, ref_ret=None, m60=None):
     """1銘柄の日足から指標とシグナルを計算。条件に合わなければ None"""
     if len(d) < 90:
         return None
@@ -145,6 +145,8 @@ def analyze(d, ref_ret=None):
         # 1日前の値（場中の処理が判定日と同じ日を読んだ時に、前日比を正しく出すため）
         "pc": r(prev), "ph": r(h.iloc[-2]), "pl": r(l.iloc[-2]), "pv20": r(v20.iloc[-2], 0),
         "kx": r(corr_ref(c, ref_ret), 2),
+        # TOPIXより強いか：60日の値上がり率の差（%）。検証済みルールは +5 以上
+        "rs": r(((C / c.iloc[-61] - 1) - m60) * 100, 1) if m60 is not None and len(c) > 61 else None,
     }
     res = {"base": base, "swing": None, "brk": None, "day": None}
 
@@ -190,6 +192,7 @@ def daily():
     info = {row.yft: row for row in uni.itertuples()}
     data = download(list(info) + [MARKET], period="1y", interval="1d")
     mk = data.pop(MARKET, None)
+    m60 = float(mk["Close"].iloc[-1] / mk["Close"].iloc[-61] - 1) if mk is not None and len(mk) > 61 else None
     ref = data.get(REF + ".T")
     ref_ret = ref["Close"].astype(float).pct_change().iloc[-60:] if ref is not None and len(ref) > 60 else None
     if ref_ret is None:
@@ -197,7 +200,7 @@ def daily():
     swing, brk, day, sim, asof = [], [], [], [], None
     for t, d in data.items():
         try:
-            a = analyze(d, ref_ret)
+            a = analyze(d, ref_ret, m60)
         except Exception as e:
             log(f"{t}: 計算できません {str(e)[:80]}")
             continue
@@ -263,7 +266,8 @@ def quotes(data, asof_s, codes):
         d = data.get(c + ".T")
         if d is None:
             continue
-        m = {str(i)[:10]: (r(row.High), r(row.Low), r(row.Close)) for i, row in d.iloc[-QUOTE_DAYS - 5:].iterrows()}
+        ma25 = d["Close"].astype(float).rolling(25).mean()
+        m = {str(i)[:10]: (r(row.High), r(row.Low), r(row.Close), r(ma25.loc[i])) for i, row in d.iloc[-QUOTE_DAYS - 5:].iterrows()}
         q[c] = [list(m[x]) if x in m else None for x in dates]
     save(OUT_QUOTES, {"asof": asof_s, "dates": dates, "seen": seen, "q": q})
 
