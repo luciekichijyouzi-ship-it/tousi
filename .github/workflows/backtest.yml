@@ -1,0 +1,46 @@
+name: スイングの検証（過去3年）
+
+on:
+  schedule:
+    - cron: "0 23 1-7 * 6"     # 毎月第1日曜 8:00 JST
+  push:
+    branches: [main]
+    paths: [backtest.py, .github/workflows/backtest.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: backtest
+  cancel-in-progress: true
+
+jobs:
+  backtest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: 銘柄一覧の保存分を復元
+        uses: actions/cache/restore@v5
+        with:
+          path: cache/universe_jp.json
+          key: trade-uni-${{ github.run_id }}
+          restore-keys: trade-uni-
+      - run: pip install -r requirements.txt
+      - name: 過去3年でスイングのルールを検証
+        timeout-minutes: 50
+        run: python backtest.py
+      - name: 結果をコミット
+        run: |
+          git config user.name "screener-bot"
+          git config user.email "bot@users.noreply.github.com"
+          for f in backtest.json docs/backtest.json; do if [ -f "$f" ]; then git add "$f"; fi; done
+          git diff --cached --quiet && exit 0
+          git commit -m "backtest: $(TZ=Asia/Tokyo date +'%Y-%m-%d %H:%M')"
+          for i in 1 2 3 4 5; do git pull --rebase origin ${{ github.ref_name }} && git push && exit 0; sleep $((i*7)); done
+          exit 1
