@@ -130,7 +130,7 @@ def analyze(d):
     if up and TV >= SWING_MIN_TV:
         touched = bool((l.iloc[-3:] <= ma25.iloc[-3:] * 1.01).any())
         above_before = (c.iloc[-20:-3] / ma25.iloc[-20:-3]).max() >= 1.03
-        if touched and above_before and C >= M25 * 0.98:
+        if touched and above_before and M25 * 0.98 <= C <= M25 * 1.06:     # 25日線の近く（離れすぎは追いかけない）
             stop = M25 * 0.97
             confirmed = C > M25 and C > h.iloc[-2] and C >= O
             tgt = h.iloc[-60:].max()
