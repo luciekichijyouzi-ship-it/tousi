@@ -123,6 +123,8 @@ def analyze(d):
         "c": r(C), "chg": r((C / prev - 1) * 100, 2), "ma25": r(M25), "ma75": r(M75), "d25": r(d25, 1),
         "s25": r(slope25, 2), "vr": r(VR, 2), "tv": r(TV / 1e8, 1), "atr": r(ATR, 2), "trend": trend,
         "h": r(H), "l": r(L), "v20": r(v20.iloc[-1], 0), "hi60": r(hi60),
+        # 1日前の値（場中の処理が判定日と同じ日を読んだ時に、前日比を正しく出すため）
+        "pc": r(prev), "ph": r(h.iloc[-2]), "pl": r(l.iloc[-2]), "pv20": r(v20.iloc[-2], 0),
     }
     res = {"base": base, "swing": None, "brk": None, "day": None}
 
@@ -227,19 +229,23 @@ def live():
             if d.empty:
                 continue
             w = watch[t]
-            prev = w["c"]
+            same = str(day0) == str(base.get("asof"))      # 判定日と同じ日 → その前日の値と比べる
+            prev = w.get("pc") if same else w["c"]
+            pH, pL, v20 = (w.get("ph"), w.get("pl"), w.get("pv20")) if same else (w.get("h"), w.get("l"), w.get("v20"))
+            if not prev:
+                continue
             O, H, L, C = float(d["Open"].iloc[0]), float(d["High"].max()), float(d["Low"].min()), float(d["Close"].iloc[-1])
             V = float(d["Volume"].fillna(0).sum())
             tp = (d["High"] + d["Low"] + d["Close"]) / 3
             vw = (tp * d["Volume"].fillna(0)).cumsum() / d["Volume"].fillna(0).cumsum().replace(0, float("nan"))
             VW = float(vw.iloc[-1]) if math.isfinite(vw.iloc[-1]) else C
             el = elapsed_min(idx[-1])
-            pace = V / (w["v20"] * el / SESSION_MIN) if w.get("v20") and el > 0 else None
+            pace = V / (v20 * el / SESSION_MIN) if v20 and el > 0 else None
             pos = (C - L) / (H - L) if H > L else 0.5
             tags = []
-            if w.get("h") and C > w["h"]:
+            if pH and C > pH:
                 tags.append("前日高値超え")
-            if w.get("l") and C < w["l"]:
+            if pL and C < pL:
                 tags.append("前日安値割れ")
             if pace and pace >= 2:
                 tags.append("出来高急増")
