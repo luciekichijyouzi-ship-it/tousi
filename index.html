@@ -1630,7 +1630,7 @@ function pickDay(cfg){
    25日線上抜け（出来高1.5倍以上）× 地合いが追い風 × TOPIXより強い（60日で+5%以上）
    損切り＝終値−値幅（ATR）の2倍の逆指値、売り＝終値が25日線を割ったら翌朝、最長8週間 */
 const RULE={kind:'25日線上抜け',ex:'E3',hold:40};
-function ruleStat(f){const B=TR.b;return B&&B.grid?B.grid.find(g=>g.kind===RULE.kind&&g.ex===RULE.ex&&g.filter===f):null;}
+function ruleStat(f){const B=TR.b;return B&&B.grid?B.grid.find(g=>g.kind===RULE.kind&&g.ex===RULE.ex&&g.filter===f&&(g.side||'long')==='long'):null;}
 function pickSwing(cfg,N){
   const d=TR.d||{},m=d.market,tail=m&&m.state==='追い風',pool=[];
   (d.breakout||[]).forEach(x=>{if(x.sig!==RULE.kind||(x.tv||0)<5||!x.atr)return;
