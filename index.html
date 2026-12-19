@@ -468,7 +468,7 @@ tr.detail td{background:var(--paper);white-space:normal;text-align:left;font-siz
     <div class="grid" id="planSet" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
       <label class="f">デイトレ資金（1回の上限）<input id="pDay" type="number" inputmode="numeric" min="0" step="10" value="400"><small>万円</small></label>
       <label class="f">スイング資金（合計）<input id="pSwing" type="number" inputmode="numeric" min="0" step="10" value="600"><small>万円</small></label>
-      <label class="f">1銘柄の最大損失<select id="pRisk"><option value="1">スイング資金の1%</option><option value="1.5">1.5%</option><option value="2" selected>2%</option><option value="3">3%</option></select></label>
+      <label class="f">1銘柄の最大損失<select id="pRisk"><option value="0.5">スイング資金の0.5%</option><option value="1" selected>1%（おすすめ）</option><option value="1.5">1.5%</option><option value="2">2%（攻め）</option></select></label>
       <label class="f">スイングの銘柄数<select id="pN"><option value="0">地合いで自動（3〜5）</option><option value="3">3銘柄</option><option value="4">4銘柄</option><option value="5">5銘柄</option></select></label>
       <label class="f">デイトレの最低株価<select id="pMinPx"><option value="0">指定なし</option><option value="500">500円以上</option><option value="1000" selected>1,000円以上</option><option value="3000">3,000円以上</option></select></label>
     </div>
@@ -1608,7 +1608,7 @@ const xBtn=x=>`<a class="btn ghost sm" href="https://x.com/search?q=${encodeURIC
 /* ---- 厳選プラン ---- */
 const PLAN_KEY='kabu-trade-plan';
 function planCfg(){return {day:clampNum($('#pDay').value,0,1e5,400)*1e4,swing:clampNum($('#pSwing').value,0,1e5,600)*1e4,
-  risk:clampNum($('#pRisk').value,0.1,10,2)/100,minPx:clampNum($('#pMinPx').value,0,1e6,1000)};}
+  risk:clampNum($('#pRisk').value,0.1,10,1)/100,minPx:clampNum($('#pMinPx').value,0,1e6,1000)};}
 function rets(sp){const c=(sp&&sp.c)||[],o=[];for(let i=1;i<c.length;i++)o.push(c[i]!=null&&c[i-1]?c[i]/c[i-1]-1:null);return o;}
 function corr(a,b){const n=Math.min(a.length,b.length);let xs=[],ys=[];for(let i=0;i<n;i++){const x=a[a.length-n+i],y=b[b.length-n+i];if(x!=null&&y!=null){xs.push(x);ys.push(y);}}
   if(xs.length<20)return 0;const mx=xs.reduce((p,q)=>p+q)/xs.length,my=ys.reduce((p,q)=>p+q)/ys.length;let sxy=0,sx=0,sy=0;
@@ -1629,15 +1629,18 @@ function pickDay(cfg){
 /* スイング：過去3年の検証で選んだルール
    25日線上抜け（出来高1.5倍以上）× 地合いが追い風 × TOPIXより強い（60日で+5%以上）
    損切り＝終値−値幅（ATR）の2倍の逆指値、売り＝終値が25日線を割ったら翌朝、最長8週間 */
-const RULE={kind:'25日線上抜け',ex:'E3',hold:40};
-function ruleStat(f){const B=TR.b;return B&&B.grid?B.grid.find(g=>g.kind===RULE.kind&&g.ex===RULE.ex&&g.filter===f&&(g.side||'long')==='long'):null;}
+const RULE={kind:'25日線上抜け',ex:'E3',hold:40,vr:2.0};
+function ruleStat(f){const B=TR.b;
+  if(f==='F3'&&B&&B.sens){const g=B.sens.find(g=>g.vr===RULE.vr&&g.atr===2&&g.ma===25&&g.tp==null);if(g)return {...g,is:{avg:g.is},oos:{avg:g.oos}};}   // 出来高2倍以上（近い条件の検証から）
+  const ff=f==='F3old'?'F3':f;
+  return B&&B.grid?B.grid.find(g=>g.kind===RULE.kind&&g.ex===RULE.ex&&g.filter===ff&&(g.side||'long')==='long'):null;}
 function pickSwing(cfg,N){
   const d=TR.d||{},m=d.market,tail=m&&m.state==='追い風',pool=[];
   (d.breakout||[]).forEach(x=>{if(x.sig!==RULE.kind||(x.tv||0)<5||!x.atr)return;
     const atrY=x.c*x.atr/100,stop=x.c-2*atrY;if(!(stop>0))return;
-    const strong=x.rs!=null&&x.rs>=5;
-    pool.push({...x,stop,risk1:x.c-stop,strong,ok:strong&&tail,f:strong?(tail?'F3':'F2'):(tail?'F1':'F0')});});
-  pool.sort((a,b)=>(b.ok-a.ok)||(b.strong-a.strong)||((b.rs??-99)-(a.rs??-99)));
+    const strong=x.rs!=null&&x.rs>=5,vol=(x.vr||0)>=RULE.vr;
+    pool.push({...x,stop,risk1:x.c-stop,strong,vol,ok:strong&&tail&&vol,f:strong?(tail?(vol?'F3':'FV'):'F2'):(tail?'F1':'F0')});});
+  pool.sort((a,b)=>(b.ok-a.ok)||(b.strong-a.strong)||(b.vol-a.vol)||((b.rs??-99)-(a.rs??-99)));
   const per=cfg.swing/N,riskCap=cfg.swing*cfg.risk,picked=[],skipped=[];
   for(const x of pool){
     if(picked.length>=N)break;
@@ -1652,7 +1655,7 @@ function pickSwing(cfg,N){
   while(more){more=false;
     for(const x of picked){const add=100*x.c;
       if(used+add<=cfg.swing&&(x.sh+100)*x.c<=per*1.3&&(x.sh+100)*x.risk1<=riskCap){x.sh+=100;used+=add;more=true;}}}
-  picked.forEach(x=>{const st=ruleStat(x.f);x.amt=x.sh*x.c;x.loss=x.sh*x.risk1;x.st=st;x.exp=st?x.amt*st.avg/100:null;});
+  picked.forEach(x=>{const st=ruleStat(x.f==='FV'?'F3old':x.f)||ruleStat('F3old');x.amt=x.sh*x.c;x.loss=x.sh*x.risk1;x.st=st;x.exp=st?x.amt*st.avg/100:null;});
   return {picked,skipped,per,riskCap,tail,okN:picked.filter(x=>x.ok).length};
 }
 function renderPlan(){
@@ -1672,7 +1675,7 @@ function renderPlan(){
       <div class="tact"><button class="btn ghost sm trcopy" type="button" data-code="${esc(x.code)}">📋 コピー</button>${xBtn(x)}
         <a class="btn ghost sm" href="https://kabutan.jp/stock/news?code=${esc(x.code)}" target="_blank" rel="noopener">材料</a></div></div>`;}).join('');
   const P=sw.picked,tot=P.reduce((a,x)=>a+x.amt,0),tl=P.reduce((a,x)=>a+x.loss,0),te=P.reduce((a,x)=>a+(x.exp||0),0);
-  const fl=f=>({F3:'ルールどおり',F2:'条件外：地合いが追い風でない',F1:'条件外：TOPIXより弱い',F0:'条件外：地合い・強さとも満たさない'})[f];
+  const fl=f=>({F3:'ルールどおり',FV:'条件外：出来高が2倍未満',F2:'条件外：地合いが追い風でない',F1:'条件外：TOPIXより弱い',F0:'条件外：地合い・強さとも満たさない'})[f];
   const swCards=P.map((x,i)=>`<div class="pc"><div class="tch"><span class="rk">${i+1}</span><b>${esc(x.name)}</b><span class="sub">${esc(x.code)}・${esc(x.sector)}</span>
       <span class="px">${fmtP(x.c)}円</span></div>
       <div class="tags">${tag(x.sig)}<span class="tg ${x.ok?'good':'bad'}">${fl(x.f)}</span>${x.ok?'':'<span class="tg">デモで検証向き</span>'}</div>
@@ -1695,6 +1698,7 @@ function renderPlan(){
     ${swCards||'<p class="msg">今日は「25日線上抜け」の候補がありません。無理に買わず、現金で待つのもルールのうちです。</p>'}
     ${P.length?`<div class="row" style="margin-top:8px"><button class="btn ghost sm" id="recAll" type="button">📝 ${P.length}銘柄をまとめてデモ記録</button></div>
       <div class="psum"><div>合計金額<b>${man(tot)}</b></div><div>全部損切りの時<b class="dn">−${man(tl)}</b></div><div>過去平均での見込み<b class="${cls(te)}">${(te>=0?'+':'−')+man(Math.abs(te))}</b></div></div>
+      <div class="bt" style="margin-top:8px"><b>続けるための約束</b>：①1回の損失は資金の1%まで ②連敗は普通（過去最大${(((TR.b||{}).portfolio||[]).find(x=>x.risk===0.01&&x.slots===5)||{}).streak||'20'}連敗）なのでルールを変えない ③資金が最高値から−10%で1回のリスクを半分、−15%で1か月休んで見直す ④追い風でない日は買わない</div>
       <p class="note">売り方：損切りは逆指値で注文時に置きます。利益は伸ばし、<b>終値が25日線を割った日の翌朝</b>に売ります（毎日16時以降にアプリで確認）。最長8週間で手仕舞い。祝日は日数に数えていない目安です。</p>`:''}
     ${sw.skipped.length?`<details class="note" style="margin-top:8px"><summary>外した候補（${sw.skipped.length}件）</summary>${sw.skipped.slice(0,10).map(([x,why])=>`${esc(x.name)}（${esc(x.code)}）：${why}`).join('<br>')}</details>`:''}</div>`;
 }
@@ -1702,12 +1706,14 @@ function renderPlan(){
 function addBiz(ds,n){const d=new Date(ds+'T00:00:00');let k=0;while(k<n){d.setDate(d.getDate()+1);const w=d.getDay(),md=(d.getMonth()+1)*100+d.getDate();
   if(w!==0&&w!==6&&!(md===1231||md<=103))k++;}return d.toISOString().slice(0,10);}   // 土日と年末年始（12/31〜1/3）を除く
 const fmtD=ds=>{if(!ds)return '－';const d=new Date(ds+'T00:00:00');return `${d.getMonth()+1}/${d.getDate()}（${'日月火水木金土'[d.getDay()]}）`;};
+function portLine(){const P=(TR.b&&TR.b.portfolio)||[];const p=P.find(x=>x.rule==='採用ルール'&&x.risk===0.01&&x.slots===5);if(!p)return '';
+  return `<br><b>600万円・1回1%・同時5銘柄で回した場合</b>：年率${fmtPct(p.cagr)}、最大の落ち込み${p.maxdd}%、最悪の月${p.worst_m}%、最大${p.streak}連敗（年ごと ${Object.entries(p.by_year).map(([y,v])=>y+'年 '+fmtPct(v)).join('・')}）。平均と違い、実際の口座は年によって大きくぶれます。`;}
 function ruleBox(){const B=TR.b,g=ruleStat('F3');
   if(!g)return '<p class="note">過去3年の検証結果を読み込み中です。</p>';
   const row=(k,lab)=>{const r=ruleStat(k);return r?`<div>${lab}<b class="${cls(r.avg)}">平均${fmtPct(r.avg,2)}</b>勝率${r.win}%・${r.n}回・PF ${r.pf??'－'}</div>`:'';};
-  return `<div class="bt" style="margin:0 0 8px"><b>検証で選んだルール</b>：25日線を出来高1.5倍以上で上抜け × 地合いが追い風 × TOPIXより強い（60日で+5%以上）。損切りは値幅の2倍下、売りは終値が25日線を割った翌朝。
+  return `<div class="bt" style="margin:0 0 8px"><b>検証で選んだルール</b>：25日線を出来高2倍以上で上抜け × 地合いが追い風 × TOPIXより強い（60日で+5%以上）。損切りは値幅の2倍下、売りは終値が25日線を割った翌朝。
     <div class="btbox">${row('F3','ルールどおり')}${row('F2','地合いが追い風でない時')}${row('F1','TOPIXより弱い銘柄')}${B.baseline?`<div>比較：条件なしで4週間<b class="${cls(B.baseline.avg)}">平均${fmtPct(B.baseline.avg,2)}</b>勝率${B.baseline.win}%</div>`:''}</div>
-    〜2025年 ${g.is?fmtPct(g.is.avg,2):'－'}／2026年（答え合わせ）${g.oos?fmtPct(g.oos.avg,2):'－'}。勝率は低く、小さく負けて大きく勝つ形です。<details style="display:inline"><summary>くわしく</summary>${esc((B.period||[]).join('〜'))}・${(B.stocks||0).toLocaleString()}銘柄。64通りの組み合わせから、〜2025年と2026年の両方でプラスだったものを選びました。費用（滑り各0.1%・信用金利年2.8%）込み。今上場している銘柄だけで検証しているため、実際よりやや良く出ます。</details></div>`;}
+    〜2025年 ${g.is?fmtPct(g.is.avg,2):'－'}／2026年（答え合わせ）${g.oos?fmtPct(g.oos.avg,2):'－'}。勝率は約3割で、小さく負けて大きく勝つ形です。${B.sens_both!=null?`近い条件${B.sens.length}通りのうち${B.sens_both}%が両期間ともプラス（たまたまではない目安）。`:''}${portLine()}<details style="display:inline"><summary>くわしく</summary>${esc((B.period||[]).join('〜'))}・${(B.stocks||0).toLocaleString()}銘柄。64通りの組み合わせから、〜2025年と2026年の両方でプラスだったものを選びました。費用（滑り各0.1%・信用金利年2.8%）込み。今上場している銘柄だけで検証しているため、実際よりやや良く出ます。</details></div>`;}
 /* ---- デモ記録 ---- */
 const DEMO_KEY='kabu-trade-demo';
 function demoLoad(){try{return JSON.parse(localStorage.getItem(DEMO_KEY)||'[]');}catch(e){return [];}}
