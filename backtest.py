@@ -299,6 +299,12 @@ def main():
         import traceback
         log(f"頑健性・口座シミュレーションで失敗（続行）: {e}")
         log(traceback.format_exc(limit=4)[-800:])
+    try:
+        res["exit_study"] = exit_study(data, regime, mret60)
+        for g in res["exit_study"]:
+            log("売り方", g["id"], g["name"], "n", g["n"], "勝", g["win"], "平均", g["avg"], "中央", g["med"], "勝ち", g["avg_win"], "負け", g["avg_loss"], "PF", g["pf"], "日", g["days"], "回数", g["legs"], "〜25", g["is"], "26", g["oos"])
+    except Exception as e:
+        log(f"売り方の比較で失敗（続行）: {e}")
     trade.save(OUT, res)
     log(f"完了（{(time.time() - t0) / 60:.1f}分）")
     log("基準（条件なし）", res["baseline"])
@@ -482,6 +488,133 @@ def robustness(data, uni, regime, mret60, mk):
                     port.append({"rule": f'近い条件の最安定（出来高{best["vr"]}倍・損切り値幅×{best["atr"]}・{best["ma"]}日線・利確{best["tp"] or "なし"}）', **p})
     res["portfolio"] = port
     return res
+
+
+# ---------- 売り方の比較（5日線・10日線・半分売り・買い直し） ----------
+EXIT_STUDY = {
+    "V0": ("今のルール：25日線割れで全部売る", 25, None, False),
+    "V1": ("5日線割れで全部売る", 5, None, False),
+    "V2": ("5日線割れで売り、高値を抜けたら買い直す", 5, None, True),
+    "V3": ("5日線割れで半分、25日線割れで残りを売る", 25, 5, False),
+    "V4": ("5日線割れで半分・25日線割れで残り＋買い直し", 25, 5, True),
+    "V5": ("10日線割れで全部売る", 10, None, False),
+    "V6": ("10日線割れで売り、高値を抜けたら買い直す", 10, None, True),
+    "V7": ("10日線割れで半分、25日線割れで残りを売る", 25, 10, False),
+}
+
+
+def sim_chain(d, ind, full_ma=25, half_ma=None, reentry=False, vr_th=2.0, atr_m=2.0, max_legs=5, wait=20, hold=None):
+    """25日線上抜け（出来高vr_th倍）で買い、終値が full_ma日線を割ったら全部売る。
+    half_ma があれば、終値がその線を割った日に半分売る。
+    reentry なら、全部売った後 wait日以内に、それまでの最高値を抜けたら（逆指値で）買い直す。
+    25日線を終値で割ったら買い直しは打ち切り。1つの取引（買い直しを含む）の損益を返す"""
+    hold = hold or HOLD * 2
+    o, h, l, c = (d[k].astype(float).to_numpy() for k in ("Open", "High", "Low", "Close"))
+    v = np.nan_to_num(d["Volume"].astype(float).to_numpy())
+    idx = d.index
+    C = pd.Series(c)
+    ma = {n: C.rolling(n).mean().to_numpy() for n in {5, 10, 25, full_ma, half_ma or 5}}
+    ma25, ma75 = ma[25], C.rolling(75).mean().to_numpy()
+    tv = (C * v).rolling(20).mean().to_numpy()
+    v20 = pd.Series(v).shift(1).rolling(20).mean().to_numpy()
+    atr = ind["atr"]
+    out, busy, n = [], -1, len(c)
+
+    def leg(e, entry, stop):
+        """1回の保有。戻り値：(損益率, 終わった位置, 最高値, 理由)"""
+        half, part, peak, k = False, 0.0, h[e], e
+        for k in range(e, min(e + hold, n)):
+            peak = max(peak, h[k])
+            if l[k] <= stop:
+                px = min(o[k], stop) if k > e else stop
+                rest = px * (1 - SLIP) / entry - 1
+                return (part + 0.5 * rest if half else rest), k, peak, "損切り"
+            if k > e and half_ma and not half and np.isfinite(ma[half_ma][k]) and c[k] < ma[half_ma][k]:
+                part, half = 0.5 * (c[k] * (1 - SLIP) / entry - 1), True
+            if k > e and np.isfinite(ma[full_ma][k]) and c[k] < ma[full_ma][k]:
+                rest = c[k] * (1 - SLIP) / entry - 1
+                return (part + 0.5 * rest if half else rest), k, peak, "線割れ"
+        if k < e + hold - 1:
+            return None
+        rest = c[k] * (1 - SLIP) / entry - 1
+        return (part + 0.5 * rest if half else rest), k, peak, "時間切れ"
+
+    for t in range(80, n - 1):
+        if t <= busy:
+            continue
+        M = ma25[t]
+        if not (np.isfinite(M) and np.isfinite(ma75[t]) and c[t] >= trade.MIN_PRICE and tv[t] >= MIN_TV and v20[t] > 0):
+            continue
+        if not (c[t - 1] <= ma25[t - 1] and c[t] > M and v[t] / v20[t] >= vr_th and c[t] > o[t] and M >= ma25[t - 1] and M >= ma75[t] * 0.97):
+            continue
+        a = atr[t]
+        e = t + 1
+        if not (np.isfinite(a) and a > 0 and e < n):
+            continue
+        entry = o[e] * (1 + SLIP)
+        stop = c[t] - atr_m * a
+        if not (np.isfinite(entry) and entry > stop):
+            continue
+        total, legs, start, first_risk = 0.0, 0, e, (entry - stop) / entry
+        r = leg(e, entry, stop)
+        if r is None:
+            continue
+        why0 = r[3]
+        while True:
+            ret, k, peak, why = r
+            cal = (idx[k] - idx[e]).days + 1
+            total += ret - RATE * cal / 365
+            legs += 1
+            end = k
+            if not reentry or legs >= max_legs or why == "時間切れ":
+                break
+            j = next((j for j in range(k + 1, min(k + 1 + wait, n))
+                      if (np.isfinite(ma25[j - 1]) and c[j - 1] < ma25[j - 1]) or h[j] >= peak), None)
+            if j is None or (np.isfinite(ma25[j - 1]) and c[j - 1] < ma25[j - 1]):
+                end = j if j is not None else end
+                break
+            e = j
+            entry = max(o[j], peak) * (1 + SLIP)
+            a = atr[j - 1]
+            if not (np.isfinite(a) and a > 0):
+                break
+            stop = entry - atr_m * a
+            r = leg(e, entry, stop)
+            if r is None:
+                break
+        out.append({"date": idx[t], "ret": total, "r": total / first_risk, "legs": legs, "why": why0,
+                    "days": int(end - start + 1), "rs": ind["ret60"][t]})
+        busy = end
+    return out
+
+
+def exit_study(data, regime, mret60):
+    rows = {k: [] for k in EXIT_STUDY}
+    for t, d in data.items():
+        if len(d) < 150:
+            continue
+        try:
+            ind = indicators(d)
+            for k, (_, fm, hm, re_) in EXIT_STUDY.items():
+                for x in sim_chain(d, ind, fm, hm, re_):
+                    rows[k].append(x)
+        except Exception as e:
+            log(f"{t}: 売り方の比較を飛ばします {str(e)[:80]}")
+    out = []
+    for k, lst in rows.items():
+        df = pd.DataFrame(lst)
+        if df.empty:
+            continue
+        df["regime"] = [regime.get(x) for x in df.date] if regime is not None else None
+        df["m60"] = [mret60.get(x) for x in df.date] if mret60 is not None else np.nan
+        df = df[(df.regime == "追い風") & ((df.rs - df.m60) > 0.05)]
+        al = summarize(df)
+        if not al:
+            continue
+        a, b = summarize(df[df.date.dt.year < 2026]), summarize(df[df.date.dt.year >= 2026])
+        out.append({"id": k, "name": EXIT_STUDY[k][0], **al, "legs": round(float(df.legs.mean()), 2),
+                    "is": a and a["avg"], "oos": b and b["avg"], "is_pf": a and a["pf"], "oos_pf": b and b["pf"]})
+    return out
 
 
 if __name__ == "__main__":
