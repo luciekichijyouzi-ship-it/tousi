@@ -308,9 +308,6 @@ def main():
         log(k, res["by_kind"][k])
 
 
-if __name__ == "__main__":
-    main()
-
 
 # ---------- 頑健性（近い条件でも勝てるか）と口座シミュレーション ----------
 def sim_up(d, ind, vr_th=1.5, atr_m=2.0, trail=25, tp_r=None, slip=SLIP, hold=None):
@@ -485,3 +482,7 @@ def robustness(data, uni, regime, mret60, mk):
                     port.append({"rule": f'近い条件の最安定（出来高{best["vr"]}倍・損切り値幅×{best["atr"]}・{best["ma"]}日線・利確{best["tp"] or "なし"}）', **p})
     res["portfolio"] = port
     return res
+
+
+if __name__ == "__main__":
+    main()
