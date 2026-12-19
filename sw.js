@@ -1,7 +1,7 @@
 /* 高配当株スクリーナー サービスワーカー
    方針：通信できる時は常に最新を取得（ネットワーク優先）。電波がない時だけ前回の保存分で開く。
    アプリを更新したら VERSION を上げると、古い保存分を掃除する。 */
-const VERSION = 'v2';
+const VERSION = 'v3';
 const CACHE = 'kabu-screener-' + VERSION;
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
@@ -14,7 +14,7 @@ self.addEventListener('activate', e => {
     .then(() => self.clients.claim()));
 });
 // データ（?t=付き）は1ファイル1件で保存する
-const DATA = ['data.json', 'trade.json', 'trade_live.json'];
+const DATA = ['data.json', 'trade.json', 'trade_live.json', 'trade_quotes.json', 'backtest.json'];
 function dataKey(url, req) { const f = DATA.find(n => url.pathname.endsWith('/' + n)); return f ? './' + f : req; }
 self.addEventListener('fetch', e => {
   const req = e.request;

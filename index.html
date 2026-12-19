@@ -197,6 +197,12 @@ tr.detail td{background:var(--paper);white-space:normal;text-align:left;font-siz
 .psum div{background:var(--paper);border-radius:8px;padding:6px 8px;font-size:11px;color:var(--sub)}.psum b{display:block;font-size:15px;color:var(--ink);font-variant-numeric:tabular-nums}
 .mkt{display:inline-block;font-size:12px;font-weight:700;padding:2px 10px;border-radius:999px;margin-bottom:8px}
 .mkt.good{background:var(--pass-bg);color:var(--pass)}.mkt.bad{background:var(--fail-bg);color:var(--fail)}.mkt.mid{background:var(--gold-bg);color:var(--gold)}
+.bt{font-size:12px;margin-top:6px;padding:6px 8px;border-radius:6px;background:var(--paper)}
+.bt b{font-variant-numeric:tabular-nums}
+.btbox{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;margin:6px 0 4px}
+.btbox div{background:var(--paper);border-radius:8px;padding:6px 8px;font-size:11px;color:var(--sub)}.btbox b{display:block;font-size:14px;color:var(--ink)}
+.dm{border-left:4px solid var(--line)}.dm.win{border-left-color:var(--up)}.dm.loss{border-left-color:var(--dn)}.dm.open{border-left-color:var(--gold)}
+.dm input{font:inherit;font-size:14px;width:7em;padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink)}
 #trStatus{font-size:12px;color:var(--sub);margin:0 0 8px}
 #trExplain{font-size:12px;line-height:1.6;margin:0 0 10px;padding:8px 10px;border-left:3px solid var(--gold);background:var(--gold-bg);border-radius:0 6px 6px 0}
 @media (max-width:520px){#trList{grid-template-columns:1fr}}
@@ -456,12 +462,14 @@ tr.detail td{background:var(--paper);white-space:normal;text-align:left;font-siz
       <button type="button" data-k="day" aria-pressed="false">デイトレ監視<small id="trN-day"></small></button>
       <button type="button" data-k="swing" aria-pressed="false">スイング押し目<small id="trN-swing"></small></button>
       <button type="button" data-k="brk" aria-pressed="false">初動<small id="trN-brk"></small></button>
+      <button type="button" data-k="demo" aria-pressed="false">📝 デモ記録<small id="trN-demo"></small></button>
     </div>
     <p id="trExplain"></p>
     <div class="grid" id="planSet" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
       <label class="f">デイトレ資金（1回の上限）<input id="pDay" type="number" inputmode="numeric" min="0" step="10" value="400"><small>万円</small></label>
       <label class="f">スイング資金（合計）<input id="pSwing" type="number" inputmode="numeric" min="0" step="10" value="600"><small>万円</small></label>
       <label class="f">1銘柄の最大損失<select id="pRisk"><option value="1">スイング資金の1%</option><option value="1.5">1.5%</option><option value="2" selected>2%</option><option value="3">3%</option></select></label>
+      <label class="f">スイングの銘柄数<select id="pN"><option value="0">地合いで自動（3〜5）</option><option value="3">3銘柄</option><option value="4">4銘柄</option><option value="5">5銘柄</option></select></label>
       <label class="f">デイトレの最低株価<select id="pMinPx"><option value="0">指定なし</option><option value="500">500円以上</option><option value="1000" selected>1,000円以上</option><option value="3000">3,000円以上</option></select></label>
     </div>
     <div class="grid" id="trFilt" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
@@ -471,6 +479,7 @@ tr.detail td{background:var(--paper);white-space:normal;text-align:left;font-siz
     </div>
   </div>
   <div id="planOut"></div>
+  <div id="demoOut"></div>
   <div id="trList"></div>
   <p class="msg" id="trEmpty" style="display:none"></p>
   <div class="panel" style="margin-top:14px">
@@ -1489,6 +1498,7 @@ if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)&&!/claude\.
 /* ---------- トレード候補 ---------- */
 const TR={d:null,l:null,k:'plan',loaded:0,timer:null,err:''};
 const TR_INFO={
+  demo:'厳選プランの「📝 デモで記録」で、実際に買ったつもりの記録を付けます。記録した日の終値で買ったとみなし、毎日16時の株価で損切り・目標・時間切れ（4週間）を自動で判定します。記録はこの端末だけに保存されます。',
   plan:'資金と損切りの幅から、銘柄と株数まで決めます。デイトレは「値幅が大きい×キオクシアに似た動き×売買代金」の上位5銘柄（場中は当日の勢いで並べ替え）。スイングは「反発確認・初動・損益比」の高い順に、業種と値動きが重ならないよう3〜5銘柄に分散します。',
   sim:'キオクシア（285A）と直近60日の値動きの相関が0.5以上で、株価1,000円以上・売買代金20億円以上の銘柄です。相関1.0に近いほど同じように動きます。',
   live:'場中の値動きです（約20分遅れ）。前日に選んだ「デイトレ監視リスト」の中から、出来高が普段より多く、値上がりしている順に並べます。「前日高値超え」「VWAP上」「出来高急増」がそろう銘柄が、勢いのある候補です。',
@@ -1497,7 +1507,7 @@ const TR_INFO={
   brk:'動き出したばかりの銘柄です。「高値ブレイク」は60日間の高値を出来高2倍以上で更新、「25日線上抜け」は25日線の下から出来高1.5倍以上で上に抜けたものです。翌日に高値を追いかけすぎないよう、損切り価格を先に決めてください。'};
 const TR_SORT={
   sim:[['kx','連動度'],['atr','値幅'],['tv','売買代金']],
-  plan:[],
+  plan:[],demo:[],
   live:[['mom','勢い'],['chg','値上がり率'],['pace','出来高'],['rng','値幅']],
   day:[['score','総合'],['atr','値幅'],['tv','売買代金']],
   swing:[['def','標準'],['rr','損益比'],['s25','傾き']],
@@ -1572,10 +1582,13 @@ function renderTrade(){
   if(d)st.push(`日足：${esc(d.asof||'－')}の終値で判定（${esc(d.updated||'')}更新・${(d.scanned||0).toLocaleString()}銘柄）`);
   if(l)st.push(l.open?`場中：${esc(l.asof||'')}時点（約20分遅れ）`:`場中：${esc((l.asof||'').slice(5)||'－')}時点のデータ（取引時間外）`);
   $('#trStatus').textContent=st.length?st.join('　／　'):(TR.err||'読み込み中…');
-  const isPlan=k==='plan';
-  $('#planSet').style.display=isPlan?'':'none';$('#trFilt').style.display=isPlan?'none':'';
+  const isPlan=k==='plan',isDemo=k==='demo';
+  $('#planSet').style.display=isPlan?'':'none';$('#trFilt').style.display=isPlan||isDemo?'none':'';
+  $('#trN-demo').textContent=demoLoad().length||'';
+  $('#demoOut').innerHTML=isDemo?renderDemo():'';
+  if(isDemo){$('#planOut').innerHTML='';$('#trList').innerHTML='';$('#trEmpty').style.display='none';bindDemo();if(!TR.q)loadQuotes();return;}
   $('#planOut').innerHTML=isPlan&&(d||l)?renderPlan():'';
-  if(isPlan){$('#trList').innerHTML='';const em0=$('#trEmpty');em0.style.display=d?'none':'block';em0.textContent=TR.err||'データを読み込んでいます…';bindCopy($('#planOut'));return;}
+  if(isPlan){$('#trList').innerHTML='';const em0=$('#trEmpty');em0.style.display=d?'none':'block';em0.textContent=TR.err||'データを読み込んでいます…';bindCopy($('#planOut'));bindRec();return;}
   const bud=+$('#trBudget').value,mk=$('#trMkt').value;
   const all=trItems(k);
   const xs=trSorted(k,all.filter(x=>(!bud||x.c*100<=bud)&&(!mk||x.mkt===mk))).slice(0,80);
@@ -1641,7 +1654,7 @@ function pickSwing(cfg,N){
 }
 function renderPlan(){
   const cfg=planCfg(),d=TR.d||{},l=TR.l||{},m=d.market;
-  const N=!m?4:m.state==='追い風'?5:m.state==='逆風'?3:4;
+  const nSel=+$('#pN').value,N=nSel||(!m?4:m.state==='追い風'?5:m.state==='逆風'?3:4);
   const mk=m?`<span class="mkt ${m.state==='追い風'?'good':m.state==='逆風'?'bad':'mid'}">地合い：${m.state}（TOPIX ${fmtPct(m.d25)} vs 25日線）</span>`:'';
   const day=pickDay(cfg),sw=pickSwing(cfg,N);
   const liveOn=l.open&&(l.items||[]).length;
@@ -1663,26 +1676,102 @@ function renderPlan(){
       <div class="tm"><div><span>株数</span><b class="big">${x.sh.toLocaleString()}株</b></div><div><span>金額</span><b>${yen(x.amt)}円</b></div>
         <div><span>損切り（逆指値）</span><b class="dn">${fmtP(x.stop)}（${fmtPct((x.stop/x.c-1)*100)}）</b></div><div><span>${x.assumed?'目標（損切り幅×2）':'目標（直近高値）'}</span><b class="up">${fmtP(x.tgt)}（${fmtPct((x.tgt/x.c-1)*100)}）</b></div>
         <div><span>損切り時の損失</span><b class="dn">−${man(x.loss)}</b></div><div><span>目標時の利益</span><b class="up">+${man(x.gain)}</b></div>
-        <div><span>損益比</span><b>1 : ${x.rr}</b></div><div><span>売買代金（平均）</span><b>${x.tv}億円</b></div></div>
-      <div class="tact"><button class="btn ghost sm trcopy" type="button" data-code="${esc(x.code)}">📋 コピー</button>${xBtn(x)}
+        <div><span>損益比</span><b>1 : ${x.rr}</b></div><div><span>売買代金（平均）</span><b>${x.tv}億円</b></div>
+        <div><span>目標までの目安</span><b>${periodText(x)}</b></div><div><span>時間切れ</span><b>${fmtD(dueDate(d.asof))}</b></div></div>
+      ${btLine(x.sig,m&&m.state)}
+      <div class="tact"><button class="btn sm rec" type="button" data-i="${i}">📝 デモで記録</button><button class="btn ghost sm trcopy" type="button" data-code="${esc(x.code)}">📋 コピー</button>${xBtn(x)}
         <a class="btn ghost sm" href="https://kabutan.jp/stock/news?code=${esc(x.code)}" target="_blank" rel="noopener">材料</a></div></div>`).join('');
   return `<div class="panel pl">${mk}<h3>デイトレ厳選 ${day.length}銘柄</h3>
     <p class="lead">${liveOn?`場中（${esc(l.asof.slice(11))}時点・約20分遅れ）の勢いで並べ替えています。`:'前日の値動きから選んだ「明日の監視候補」です。'}1回の売買は${man(cfg.day)}まで。上から順に板とXで勢いを確かめ、1〜2銘柄に絞って入ってください。損切り・利確の目安は1日の平均値幅の1/4・1/2（損益比1:2）です。損切りは逆指値で先に置いてください。</p>
     ${dayCards||'<p class="msg">条件に合う銘柄がありません（最低株価を下げると候補が増えます）。</p>'}</div>
   <div class="panel pl"><h3>スイング厳選 ${P.length}銘柄（目安${N}銘柄）</h3>
-    <p class="lead">資金${man(cfg.swing)}を${N}つに分け（1銘柄あたり最大${man(sw.per)}）、損切りした時の損失が1銘柄${man(sw.riskCap)}以内になる株数にしています。業種と値動きが重ならないように選んでいます。${m&&m.state==='逆風'?'地合いが逆風なので、銘柄数を3つに減らしています。':''}</p>
+    <p class="lead">資金${man(cfg.swing)}を${N}つに分け（1銘柄あたり最大${man(sw.per)}）、損切りした時の損失が1銘柄${man(sw.riskCap)}以内になる株数にしています。業種と値動きが重ならないように選んでいます。${!nSel&&m&&m.state==='逆風'?'地合いが逆風なので、銘柄数を3つに減らしています。':''}</p>
+    ${btSummary()}
     ${swCards||'<p class="msg">今日は条件に合う銘柄がありません。無理に買わず、現金で待つのも戦略です。</p>'}
-    ${P.length?`<div class="psum"><div>合計金額<b>${man(tot)}</b></div><div>全部損切りの時<b class="dn">−${man(tl)}</b></div><div>全部目標の時<b class="up">+${man(tg)}</b></div></div>
+    ${P.length?`<div class="row" style="margin-top:8px"><button class="btn ghost sm" id="recAll" type="button">📝 ${P.length}銘柄をまとめてデモ記録</button></div>
+      <p class="note">時間切れ：4週間（20営業日）たっても目標にも損切りにも届かなければ売る日です（祝日は数えていない目安）。</p>
+      <div class="psum"><div>合計金額<b>${man(tot)}</b></div><div>全部損切りの時<b class="dn">−${man(tl)}</b></div><div>全部目標の時<b class="up">+${man(tg)}</b></div></div>
       ${cfg.swing-tot>cfg.swing*0.15?`<p class="note">${man(cfg.swing-tot)}は使わずに残ります。100株単位の端数と、損切り時の損失を上限以内に抑えるためです。</p>`:''}`:''}
     ${sw.skipped.length?`<details class="note" style="margin-top:8px"><summary>外した候補（${sw.skipped.length}件）</summary>${sw.skipped.slice(0,10).map(([x,why])=>`${esc(x.name)}（${esc(x.code)}）：${why}`).join('<br>')}</details>`:''}</div>`;
 }
-function savePlan(){try{localStorage.setItem(PLAN_KEY,JSON.stringify({d:$('#pDay').value,s:$('#pSwing').value,r:$('#pRisk').value,m:$('#pMinPx').value}));}catch(e){}}
-try{const v=JSON.parse(localStorage.getItem(PLAN_KEY)||'null');if(v){$('#pDay').value=v.d;$('#pSwing').value=v.s;$('#pRisk').value=v.r;$('#pMinPx').value=v.m;}}catch(e){}
-['#pDay','#pSwing','#pRisk','#pMinPx'].forEach(id=>$(id).addEventListener('change',()=>{savePlan();renderTrade();}));
+/* ---- 期間の目安・時間切れ・過去の成績 ---- */
+function addBiz(ds,n){const d=new Date(ds+'T00:00:00');let k=0;while(k<n){d.setDate(d.getDate()+1);const w=d.getDay(),md=(d.getMonth()+1)*100+d.getDate();
+  if(w!==0&&w!==6&&!(md===1231||md<=103))k++;}return d.toISOString().slice(0,10);}   // 土日と年末年始（12/31〜1/3）を除く
+const dueDate=ds=>ds?addBiz(ds,20):null;
+const fmtD=ds=>{if(!ds)return '－';const d=new Date(ds+'T00:00:00');return `${d.getMonth()+1}/${d.getDate()}（${'日月火水木金土'[d.getDay()]}）`;};
+function periodText(x){const dist=(x.tgt/x.c-1)*100;if(!(dist>0))return '－';
+  const fast=Math.max(1,Math.ceil(dist/(x.atr||1))),wk=x.s25>0.3?dist/x.s25:null;
+  return wk==null?`最短${fast}日〜（勢い弱く読めない）`:wk>8?`最短${fast}日〜8週超（遅い）`:`最短${fast}日〜約${Math.max(1,Math.round(wk))}週`;}
+function btPick(sig,reg){const B=TR.b;if(!B||!B.by_kind)return null;const all=B.by_kind[sig];const r=reg&&B.by_kind_regime&&B.by_kind_regime[sig]&&B.by_kind_regime[sig][reg];
+  return r&&r.n>=30?{...r,lab:`地合い「${reg}」の時`}:all?{...all,lab:''}:null;}
+function btLine(sig,reg){const r=btPick(sig,reg);if(!r)return '';
+  return `<div class="bt">過去3年の同じ形${r.lab?'（'+r.lab+'）':''}：勝率<b>${r.win}%</b>・1回平均<b class="${cls(r.avg)}">${fmtPct(r.avg,2)}</b>・平均${r.days}日（${r.n.toLocaleString()}回）</div>`;}
+function btSummary(){const B=TR.b;if(!B||!B.by_kind)return '<p class="note">過去3年の検証結果は準備中です（自動で計算されます）。</p>';
+  const ks=['反発確認','押し目','高値ブレイク','25日線上抜け'];
+  return `<details class="note" style="margin:4px 0 6px"><summary>過去3年の検証結果（${esc((B.period||[]).join('〜'))}・${(B.stocks||0).toLocaleString()}銘柄）</summary>
+    <div class="btbox">${ks.map(k=>{const r=B.by_kind[k];return r?`<div>${k}<b class="${cls(r.avg)}">平均${fmtPct(r.avg,2)}</b>勝率${r.win}%・${r.n.toLocaleString()}回<br>平均${r.days}日・PF ${r.pf??'－'}</div>`:'';}).join('')}
+    ${B.baseline&&B.baseline.avg!=null?`<div>比較：条件なしで買って4週間<b class="${cls(B.baseline.avg)}">平均${fmtPct(B.baseline.avg,2)}</b>勝率${B.baseline.win}%</div>`:''}</div>
+    費用（売買の滑り各0.1%・信用金利年2.8%）込み。今上場している銘柄だけで検証しているため、実際よりやや良く出ます。</details>`;}
+/* ---- デモ記録 ---- */
+const DEMO_KEY='kabu-trade-demo';
+function demoLoad(){try{return JSON.parse(localStorage.getItem(DEMO_KEY)||'[]');}catch(e){return [];}}
+function demoSave(a){try{localStorage.setItem(DEMO_KEY,JSON.stringify(a));}catch(e){}}
+function demoAdd(x){const a=demoLoad(),d=TR.d||{};
+  if(a.some(r=>r.code===x.code&&r.st==='open'))return false;
+  a.push({id:Date.now()+'-'+x.code,code:x.code,name:x.name,sector:x.sector,sig:x.sig,date:d.asof,entry:x.c,sh:x.sh,stop:x.stop,tgt:x.tgt,
+    due:dueDate(d.asof),reg:d.market&&d.market.state,st:'open',checked:d.asof});
+  demoSave(a);return true;}
+function demoEval(){const a=demoLoad(),Q=TR.q;if(!Q||!Q.dates)return a;let ch=false;
+  a.forEach(r=>{if(r.st!=='open')return;const rows=(Q.q||{})[r.code];if(!rows)return;
+    if(addBiz(r.checked,1)<Q.dates[0])r.gap=true;   // 開かない間に、判定できない日があった
+    for(let i=0;i<Q.dates.length;i++){const dt=Q.dates[i],v=rows[i];if(!v||dt<=r.checked)continue;
+      const [h,l,c]=v;
+      if(l!=null&&l<=r.stop){r.st='loss';r.exit=r.stop;r.exitDate=dt;r.why='損切り';}
+      else if(h!=null&&h>=r.tgt){r.st='win';r.exit=r.tgt;r.exitDate=dt;r.why='目標';}
+      else if(dt>=r.due){r.exit=c;r.exitDate=dt;r.why='時間切れ';r.st=c>=r.entry?'win':'loss';}
+      r.checked=dt;r.last=c;ch=true;if(r.st!=='open')break;}});
+  if(ch)demoSave(a);return a;}
+function demoPrice(r){if(r.st!=='open')return r.exit;const Q=TR.q;const rows=Q&&Q.q&&Q.q[r.code];
+  const v=rows&&[...rows].reverse().find(Boolean);return v?v[2]:r.last||r.entry;}
+function renderDemo(){
+  const a=demoEval(),cl=a.filter(r=>r.st!=='open'),op=a.filter(r=>r.st==='open');
+  const pl=r=>(demoPrice(r)-r.entry)*r.sh,R=r=>(demoPrice(r)-r.entry)/(r.entry-r.stop);
+  const wins=cl.filter(r=>pl(r)>0),sum=cl.reduce((s,r)=>s+pl(r),0),ev=cl.length?sum/cl.length:null;
+  const card=r=>{const p=pl(r),days=r.exitDate?Math.max(1,Math.round((new Date(r.exitDate)-new Date(r.date))/864e5)):null;
+    return `<div class="pc dm ${r.st}"><div class="tch"><b>${esc(r.name)}</b><span class="sub">${esc(r.code)}・${esc(r.sig||'')}・${fmtD(r.date)}記録</span>
+      <span class="px ${cls(p)}">${p>=0?'+':'−'}${man(Math.abs(p))}</span></div>
+      <div class="tm"><div><span>買値（記録時の終値）</span><b>${r.st==='open'?`<input type="number" step="any" class="dmEntry" data-id="${esc(r.id)}" value="${r.entry}" aria-label="買値">`:fmtP(r.entry)}</b></div><div><span>株数</span><b>${r.sh.toLocaleString()}株</b></div>
+        <div><span>損切り／目標</span><b>${fmtP(r.stop)}／${fmtP(r.tgt)}</b></div><div><span>${r.st==='open'?'今の値段':'売値'}</span><b>${fmtP(demoPrice(r))}（${fmtPct((demoPrice(r)/r.entry-1)*100)}）</b></div>
+        <div><span>${r.st==='open'?'時間切れ':'結果'}</span><b>${r.st==='open'?fmtD(r.due):esc(r.why)+'・'+fmtD(r.exitDate)}</b></div><div><span>損益比で見ると</span><b class="${cls(R(r))}">${R(r)>=0?'+':''}${R(r).toFixed(1)}R</b></div></div>
+      ${r.gap?'<p class="note">アプリを長く開かなかったため、途中の数日の株価が判定に入っていない可能性があります。</p>':''}
+      <div class="tact">${r.st==='open'?`<button class="btn ghost sm dmClose" data-id="${esc(r.id)}" type="button">今の値段で決済</button>`:''}<button class="btn ghost sm dmDel" data-id="${esc(r.id)}" type="button">削除</button></div></div>`;};
+  return `<div class="panel pl"><h3>デモ記録の成績</h3>
+    <div class="psum"><div>決済済み<b>${cl.length}回</b></div><div>勝率<b>${cl.length?Math.round(wins.length/cl.length*100)+'%':'－'}</b></div><div>合計損益<b class="${cls(sum)}">${cl.length?(sum>=0?'+':'−')+man(Math.abs(sum)):'－'}</b></div>
+      <div>1回あたり<b class="${cls(ev)}">${ev==null?'－':(ev>=0?'+':'−')+man(Math.abs(ev))}</b></div><div>平均R<b>${cl.length?(cl.reduce((s,r)=>s+R(r),0)/cl.length).toFixed(2):'－'}</b></div><div>保有中の評価<b class="${cls(op.reduce((s,r)=>s+pl(r),0))}">${op.length?man(op.reduce((s,r)=>s+pl(r),0)):'－'}</b></div></div>
+    <p class="note">${TR.q?`株価：${esc(TR.q.asof||'')}の終値まで反映。`:'株価を読み込み中…'}10回以上たまると、勝率と1回あたりの損益で「本番でやる価値があるか」を判断できます。Rは「損切りした時の損失」を1とした損益です。</p></div>
+    ${op.length?`<div class="panel pl"><h3>保有中 ${op.length}件</h3>${op.map(card).join('')}</div>`:''}
+    ${cl.length?`<div class="panel pl"><h3>決済済み ${cl.length}件</h3>${[...cl].reverse().map(card).join('')}</div>`:''}
+    ${!a.length?'<p class="msg">まだ記録がありません。「★ 厳選プラン」のスイングで「📝 デモで記録」を押すと、ここに追加されます。</p>':''}`;
+}
+function bindDemo(){const root=$('#demoOut');
+  root.querySelectorAll('.dmDel').forEach(b=>b.onclick=()=>{if(!confirm('この記録を削除しますか？'))return;demoSave(demoLoad().filter(r=>r.id!==b.dataset.id));renderTrade();});
+  root.querySelectorAll('.dmClose').forEach(b=>b.onclick=()=>{const a=demoLoad(),r=a.find(r=>r.id===b.dataset.id);if(!r)return;
+    r.exit=demoPrice(r);r.exitDate=(TR.q&&TR.q.asof)||r.checked;r.why='手動で決済';r.st=r.exit>=r.entry?'win':'loss';demoSave(a);renderTrade();});
+  root.querySelectorAll('.dmEntry').forEach(i=>i.onchange=()=>{const v=+i.value,a=demoLoad(),r=a.find(r=>r.id===i.dataset.id);if(!r||!(v>0))return;r.entry=v;demoSave(a);renderTrade();});}
+function bindRec(){const root=$('#planOut');let P=null;const get=()=>P||(P=pickSwing(planCfg(),+$('#pN').value||(()=>{const m=(TR.d||{}).market;return !m?4:m.state==='追い風'?5:m.state==='逆風'?3:4;})()).picked);
+  root.querySelectorAll('.rec').forEach(b=>b.onclick=()=>{const x=get()[+b.dataset.i];if(!x)return;const ok=demoAdd(x);
+    b.textContent=ok?'✓ 記録しました':'記録済み（保有中）';b.disabled=true;$('#trN-demo').textContent=demoLoad().length;});
+  const all=$('#recAll');if(all)all.onclick=()=>{let n=0;get().forEach(x=>{if(demoAdd(x))n++;});all.textContent=`✓ ${n}件を記録しました`;all.disabled=true;
+    root.querySelectorAll('.rec').forEach(b=>{b.disabled=true;b.textContent='✓ 記録済み';});$('#trN-demo').textContent=demoLoad().length;};}
+async function loadQuotes(){try{const r=await fetch('trade_quotes.json?t='+Date.now(),{cache:'no-store'});if(r.ok){TR.q=await r.json();if(TR.k==='demo')renderTrade();}}catch(e){}}
+function savePlan(){try{localStorage.setItem(PLAN_KEY,JSON.stringify({d:$('#pDay').value,s:$('#pSwing').value,r:$('#pRisk').value,m:$('#pMinPx').value,n:$('#pN').value}));}catch(e){}}
+try{const v=JSON.parse(localStorage.getItem(PLAN_KEY)||'null');if(v){$('#pDay').value=v.d;$('#pSwing').value=v.s;$('#pRisk').value=v.r;$('#pMinPx').value=v.m;if(v.n!=null)$('#pN').value=v.n;}}catch(e){}
+['#pDay','#pSwing','#pRisk','#pMinPx','#pN'].forEach(id=>$(id).addEventListener('change',()=>{savePlan();renderTrade();}));
 async function loadTrade(){
   const get=async f=>{try{const r=await fetch(f+'?t='+Date.now(),{cache:'no-store'});if(!r.ok)return null;return await r.json();}catch(e){return null;}};
-  const [d,l]=await Promise.all([get('trade.json'),get('trade_live.json')]);
-  if(d)TR.d=d;if(l)TR.l=l;
+  const [d,l,b]=await Promise.all([get('trade.json'),get('trade_live.json'),get('backtest.json')]);
+  if(d)TR.d=d;if(l)TR.l=l;if(b)TR.b=b;
+  if(demoLoad().some(r=>r.st==='open')||TR.k==='demo')loadQuotes();
   TR.err=!d&&!l?'トレード候補のデータがまだありません。平日16時の自動更新のあとに表示されます。':'';
   TR.loaded=Date.now();renderTrade();
 }

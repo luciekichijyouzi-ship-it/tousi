@@ -43,6 +43,14 @@ def market_states(d):
     return s
 
 
+def indicators(d):
+    c = d["Close"].astype(float)
+    h, l = d["High"].astype(float), d["Low"].astype(float)
+    tr = pd.concat([h - l, (h - c.shift(1)).abs(), (l - c.shift(1)).abs()], axis=1).max(axis=1)
+    return {"atr": tr.rolling(14).mean().to_numpy(), "ma10": c.rolling(10).mean().to_numpy(),
+            "ma25": c.rolling(25).mean().to_numpy(), "ret60": (c / c.shift(60) - 1).to_numpy()}
+
+
 def signals(d):
     """日ごとのシグナル（翌日に買う）。戻り値：[(位置, 種類, 損切り, 目標)]"""
     o, h, l, c, v = (d[k].astype(float).to_numpy() for k in ("Open", "High", "Low", "Close", "Volume"))
@@ -84,27 +92,47 @@ def signals(d):
     return out
 
 
-def simulate(d, sigs):
+EXITS = {
+    "E1": "今のルール（25日線の3%下で損切り・直近高値で利確・4週間）",
+    "E2": "値幅の2倍で損切り・3倍で利確・4週間",
+    "E3": "値幅の2倍で損切り・終値が25日線を割ったら売る・最長8週間",
+    "E4": "値幅の2倍で損切り・終値が10日線を割ったら売る・最長8週間",
+}
+
+
+def simulate(d, sigs, mode="E1", ind=None):
     o, h, l, c = (d[k].astype(float).to_numpy() for k in ("Open", "High", "Low", "Close"))
     idx = d.index
+    ind = ind or indicators(d)
     trades, busy_until = [], -1
+    hold = HOLD if mode in ("E1", "E2") else HOLD * 2
     for t, kind, stop, tgt in sigs:
         if t <= busy_until or t + 1 >= len(c):
             continue
         e = t + 1
         entry = o[e] * (1 + SLIP)
+        a = ind["atr"][t]
+        if mode != "E1":
+            if not np.isfinite(a) or a <= 0:
+                continue
+            stop = c[t] - 2 * a
+            tgt = c[t] + 3 * a if mode == "E2" else float("inf")
         if not np.isfinite(entry) or entry <= stop or entry >= tgt:
             continue                                     # 窓で損切りの下・目標の上に飛んだら見送り
         exit_p, why, k = None, None, e
-        for k in range(e, min(e + HOLD, len(c))):
+        trail = ind["ma25"] if mode == "E3" else ind["ma10"] if mode == "E4" else None
+        for k in range(e, min(e + hold, len(c))):
             if l[k] <= stop:
                 exit_p, why = (min(o[k], stop) if k > e else stop), "損切り"
                 break
             if h[k] >= tgt:
                 exit_p, why = (max(o[k], tgt) if k > e else tgt), "目標"
                 break
+            if trail is not None and k > e and np.isfinite(trail[k]) and c[k] < trail[k]:
+                exit_p, why = c[k], "線割れ"
+                break
         if exit_p is None:
-            if k < e + HOLD - 1:                         # データの終わり（まだ保有中）は数えない
+            if k < e + hold - 1:                         # データの終わり（まだ保有中）は数えない
                 continue
             exit_p, why = c[k], "時間切れ"
         exit_p *= (1 - SLIP)
@@ -113,7 +141,7 @@ def simulate(d, sigs):
         ret = exit_p / entry - 1 - RATE * cal / 365
         risk = entry / stop - 1
         trades.append({"kind": kind, "date": idx[t], "ret": ret, "r": ret / risk if risk > 0 else 0,
-                       "why": why, "days": days})
+                       "why": why, "days": days, "rs": ind["ret60"][t]})
         busy_until = k
     return trades
 
@@ -140,6 +168,7 @@ def main():
     data = trade.download(tickers + [trade.MARKET], period="3y", interval="1d")
     mk = data.pop(trade.MARKET, None)
     regime = market_states(mk) if mk is not None else None
+    mret60 = (mk["Close"] / mk["Close"].shift(60) - 1) if mk is not None else None
     rows, base = [], []
     for t, d in data.items():
         if len(d) < 150:
@@ -151,10 +180,14 @@ def main():
             for i in range(80, len(c_) - HOLD - 1, 10):
                 if tv_[i] >= MIN_TV and c_[i] >= trade.MIN_PRICE and o_[i + 1] > 0:
                     base.append(c_[i + HOLD] * (1 - SLIP) / (o_[i + 1] * (1 + SLIP)) - 1 - RATE * 28 / 365)
-            for x in simulate(d, signals(d)):
-                x["code"] = t[:-2]
-                x["regime"] = regime.get(x["date"]) if regime is not None else None
-                rows.append(x)
+            sg, ind = signals(d), indicators(d)
+            for mode in EXITS:
+                for x in simulate(d, sg, mode, ind):
+                    x["code"], x["exit_mode"] = t[:-2], mode
+                    x["regime"] = regime.get(x["date"]) if regime is not None else None
+                    m60 = mret60.get(x["date"]) if mret60 is not None else None
+                    x["strong"] = bool(x["rs"] is not None and m60 is not None and np.isfinite(x["rs"]) and np.isfinite(m60) and x["rs"] > m60 + 0.05)
+                    rows.append(x)
         except Exception as e:
             log(f"{t}: 検証できません {str(e)[:80]}")
     df = pd.DataFrame(rows)
@@ -165,6 +198,26 @@ def main():
            "baseline": {"n": len(base), "avg": round(float(np.mean(base)) * 100, 2) if base else None,
                         "win": round(float(np.mean(np.array(base) > 0)) * 100, 1) if base else None},
            "by_kind": {}, "by_kind_regime": {}, "by_year": {}}
+    # 64通りの比較（4つの形×4つの出口×4つの絞り込み）。2026年は答え合わせ用に分けて表示
+    filt = {"F0": ("絞り込みなし", lambda x: x.kind == x.kind),
+            "F1": ("地合いが追い風の時だけ", lambda x: x.regime == "追い風"),
+            "F2": ("TOPIXより強い銘柄だけ（60日で+5%以上）", lambda x: x.strong),
+            "F3": ("追い風かつTOPIXより強い", lambda x: (x.regime == "追い風") & x.strong)}
+    grid = []
+    if len(df):
+        for k in SIGS:
+            for e in EXITS:
+                for f, (fl, fn) in filt.items():
+                    s = df[(df.kind == k) & (df.exit_mode == e)]
+                    s = s[fn(s)]
+                    a, b = summarize(s[s.date.dt.year < 2026]), summarize(s[s.date.dt.year >= 2026])
+                    al = summarize(s)
+                    if al:
+                        grid.append({**al, "kind": k, "ex": e, "filter": f, "is": a and {"n": a["n"], "avg": a["avg"], "win": a["win"], "pf": a["pf"]},
+                                     "oos": b and {"n": b["n"], "avg": b["avg"], "win": b["win"], "pf": b["pf"]}})
+    res["exits"], res["filters"] = EXITS, {k: v[0] for k, v in filt.items()}
+    res["grid"] = sorted(grid, key=lambda g: -(g["avg"] or -99))
+    df = df[df.exit_mode == "E1"] if len(df) else df          # これまでの集計は今のルール（E1）
     for k in SIGS:
         s = df[df.kind == k] if len(df) else df
         res["by_kind"][k] = summarize(s)
@@ -173,6 +226,8 @@ def main():
     trade.save(OUT, res)
     log(f"完了（{(time.time() - t0) / 60:.1f}分）")
     log("基準（条件なし）", res["baseline"])
+    for g in res["grid"][:25]:
+        log(f'{g["kind"]} {g["ex"]} {g["filter"]} n={g["n"]} 勝率{g["win"]} 平均{g["avg"]} PF{g["pf"]} 日数{g["days"]} | 〜2025 {g["is"]} | 2026 {g["oos"]}')
     for k in SIGS:
         log(k, res["by_kind"][k])
 

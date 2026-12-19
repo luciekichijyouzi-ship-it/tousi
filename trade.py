@@ -22,6 +22,9 @@ import screen  # 上場銘柄一覧の取得・ログ・再試行を共用
 BASE = Path("docs") if Path("docs/index.html").exists() else Path(".")
 OUT_DAILY = BASE / "trade.json"
 OUT_LIVE = BASE / "trade_live.json"
+OUT_QUOTES = BASE / "trade_quotes.json"
+QUOTE_DAYS = 15          # デモ記録の判定用に、直近15営業日の高値・安値・終値を残す
+QUOTE_KEEP = 45          # 候補に出てから45日（約1か月半）は株価を残す
 JST = dt.timezone(dt.timedelta(hours=9))
 log = screen.log
 
@@ -226,7 +229,43 @@ def daily():
            "ref": REF, "market": market_state(mk),
            "swing": swing, "breakout": brk, "daywatch": day, "similar": sim}
     save(OUT_DAILY, out)
+    safe_quotes(data, asof_s, [x["code"] for x in swing + brk + day + sim])
     log(f"完了：スイング{len(swing)}・初動{len(brk)}・デイトレ監視{len(day)}・似た動き{len(sim)}（{asof_s}、{(time.time() - t0) / 60:.1f}分）")
+
+
+def safe_quotes(data, asof_s, codes):
+    try:
+        quotes(data, asof_s, codes)
+    except Exception as e:
+        log(f"デモ記録用の株価を保存できません（続行）: {str(e)[:150]}")
+
+
+def quotes(data, asof_s, codes):
+    """デモ記録の判定用：候補に出た銘柄の直近の高値・安値・終値（銘柄は45日間残す）"""
+    old = {}
+    if OUT_QUOTES.exists():
+        try:
+            old = json.loads(OUT_QUOTES.read_text(encoding="utf-8")).get("seen", {})
+        except Exception:
+            old = {}
+    today = dt.date.fromisoformat(asof_s) if asof_s else dt.date.today()
+    seen = {c: d for c, d in old.items() if (today - dt.date.fromisoformat(d)).days <= QUOTE_KEEP}
+    for c in codes:
+        seen[c] = asof_s
+    dates = None
+    ref = data.get(REF + ".T")
+    if ref is not None:
+        dates = [str(x)[:10] for x in ref.index[-QUOTE_DAYS:]]
+    if not dates:
+        dates = sorted({str(x)[:10] for d in data.values() for x in d.index[-QUOTE_DAYS:]})[-QUOTE_DAYS:]
+    q = {}
+    for c in sorted(seen):
+        d = data.get(c + ".T")
+        if d is None:
+            continue
+        m = {str(i)[:10]: (r(row.High), r(row.Low), r(row.Close)) for i, row in d.iloc[-QUOTE_DAYS - 5:].iterrows()}
+        q[c] = [list(m[x]) if x in m else None for x in dates]
+    save(OUT_QUOTES, {"asof": asof_s, "dates": dates, "seen": seen, "q": q})
 
 
 def market_state(d):
