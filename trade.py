@@ -29,6 +29,11 @@ SWING_MIN_TV = float(os.getenv("SWING_MIN_TV") or 1e8)     # スイング：20�
 DAY_MIN_TV = float(os.getenv("DAY_MIN_TV") or 5e8)         # デイトレ：5億円以上
 DAY_MIN_ATR = float(os.getenv("DAY_MIN_ATR") or 2.5)       # デイトレ：1日の平均値幅 2.5%以上
 WATCH_N = int(os.getenv("WATCH_N") or 150)
+REF = os.getenv("TRADE_REF") or "285A"                      # 値動きを比べる基準の銘柄（キオクシア）
+SIM_MIN_TV = float(os.getenv("SIM_MIN_TV") or 2e9)         # 似た動き：売買代金20億円以上
+SIM_MIN_PRICE = float(os.getenv("SIM_MIN_PRICE") or 1000)
+SIM_N = 30
+MARKET = "1306.T"                                           # 地合いの判定（TOPIX連動ETF）
 LIST_N = 60
 MIN_PRICE = 100
 
@@ -95,7 +100,18 @@ def short_market(m):
 
 
 # ---------- 日足の判定 ----------
-def analyze(d):
+def corr_ref(c, ref_ret, n=60):
+    """基準銘柄との日々の値動きの相関（直近60日・同じ日付どうし）"""
+    if ref_ret is None:
+        return None
+    a = c.pct_change().iloc[-n:]
+    j = pd.concat([a, ref_ret], axis=1, join="inner").dropna()
+    if len(j) < 40 or j.iloc[:, 0].std() == 0:
+        return None
+    return float(j.iloc[:, 0].corr(j.iloc[:, 1]))
+
+
+def analyze(d, ref_ret=None):
     """1銘柄の日足から指標とシグナルを計算。条件に合わなければ None"""
     if len(d) < 90:
         return None
@@ -125,6 +141,7 @@ def analyze(d):
         "h": r(H), "l": r(L), "v20": r(v20.iloc[-1], 0), "hi60": r(hi60),
         # 1日前の値（場中の処理が判定日と同じ日を読んだ時に、前日比を正しく出すため）
         "pc": r(prev), "ph": r(h.iloc[-2]), "pl": r(l.iloc[-2]), "pv20": r(v20.iloc[-2], 0),
+        "kx": r(corr_ref(c, ref_ret), 2),
     }
     res = {"base": base, "swing": None, "brk": None, "day": None}
 
@@ -151,7 +168,12 @@ def analyze(d):
     if TV >= DAY_MIN_TV and ATR >= DAY_MIN_ATR:
         res["day"] = {"score": r(ATR * math.sqrt(TV / 1e8), 2)}
 
-    if res["swing"] or res["brk"] or res["day"]:
+    # 基準銘柄（キオクシア）と似た動き：相関0.5以上・売買代金20億円以上・株価1000円以上
+    kx = base["kx"]
+    if kx is not None and kx >= 0.5 and TV >= SIM_MIN_TV and C >= SIM_MIN_PRICE:
+        res["sim"] = True
+
+    if res["swing"] or res["brk"] or res["day"] or res.get("sim"):
         n = 60
         res["spark"] = {"c": [r(x) for x in c.iloc[-n:]], "m": [r(x) for x in ma25.iloc[-n:]]}
         return res
@@ -163,11 +185,16 @@ def daily():
     uni = screen.load_universe()
     uni["yft"] = uni["code"].astype(str) + ".T"
     info = {row.yft: row for row in uni.itertuples()}
-    data = download(list(info), period="1y", interval="1d")
-    swing, brk, day, asof = [], [], [], None
+    data = download(list(info) + [MARKET], period="1y", interval="1d")
+    mk = data.pop(MARKET, None)
+    ref = data.get(REF + ".T")
+    ref_ret = ref["Close"].astype(float).pct_change().iloc[-60:] if ref is not None and len(ref) > 60 else None
+    if ref_ret is None:
+        log(f"基準銘柄 {REF} の株価が取れないため、似た動きの判定を飛ばします")
+    swing, brk, day, sim, asof = [], [], [], [], None
     for t, d in data.items():
         try:
-            a = analyze(d)
+            a = analyze(d, ref_ret)
         except Exception as e:
             log(f"{t}: 計算できません {str(e)[:80]}")
             continue
@@ -182,6 +209,8 @@ def daily():
             swing.append({**item, **a["swing"]})
         if a["brk"]:
             brk.append({**item, **a["brk"]})
+        if a.get("sim"):
+            sim.append(item)
         if a["day"]:
             day.append({**item, **a["day"], "tags": [x for x, ok in (("押し目", a["swing"]), (a["brk"] and a["brk"]["sig"], a["brk"])) if ok]})
     # 最新の営業日のデータだけ（取引が止まっている銘柄を除く）
@@ -190,12 +219,27 @@ def daily():
     swing = sorted(keep(swing), key=lambda x: (x["sig"] != "反発確認", -(x["rr"] or 0), -(x["s25"] or 0)))[:LIST_N]
     brk = sorted(keep(brk), key=lambda x: -(x["vr"] or 0))[:LIST_N]
     day = sorted(keep(day), key=lambda x: -x["score"])[:WATCH_N]
+    sim = sorted(keep(sim), key=lambda x: -(x["kx"] or 0))[:SIM_N]
     out = {"updated": dt.datetime.now(JST).strftime("%Y-%m-%d %H:%M"), "asof": asof_s,
            "scanned": len(data), "universe": int(len(uni)),
            "params": {"swing_min_tv": SWING_MIN_TV, "day_min_tv": DAY_MIN_TV, "day_min_atr": DAY_MIN_ATR},
-           "swing": swing, "breakout": brk, "daywatch": day}
+           "ref": REF, "market": market_state(mk),
+           "swing": swing, "breakout": brk, "daywatch": day, "similar": sim}
     save(OUT_DAILY, out)
-    log(f"完了：スイング{len(swing)}・初動{len(brk)}・デイトレ監視{len(day)}（{asof_s}、{(time.time() - t0) / 60:.1f}分）")
+    log(f"完了：スイング{len(swing)}・初動{len(brk)}・デイトレ監視{len(day)}・似た動き{len(sim)}（{asof_s}、{(time.time() - t0) / 60:.1f}分）")
+
+
+def market_state(d):
+    """地合い：TOPIX連動ETFが25日線の上で25日線が上向きなら「追い風」、両方とも逆なら「逆風」"""
+    if d is None or len(d) < 80:
+        return None
+    c = d["Close"].astype(float)
+    m25, m75 = c.rolling(25).mean(), c.rolling(75).mean()
+    C, M, s = c.iloc[-1], m25.iloc[-1], (m25.iloc[-1] / m25.iloc[-6] - 1) * 100
+    up, rising = C > M, s > 0
+    state = "追い風" if up and rising else "逆風" if not up and not rising else "どちらでもない"
+    return {"state": state, "c": r(C), "ma25": r(M), "ma75": r(m75.iloc[-1]), "d25": r((C / M - 1) * 100, 1),
+            "s25": r(s, 2), "chg": r((C / c.iloc[-2] - 1) * 100, 2)}
 
 
 # ---------- 場中の判定 ----------
@@ -214,7 +258,7 @@ def live():
         log("trade.json がありません。先に daily を実行してください")
         return
     base = json.loads(OUT_DAILY.read_text(encoding="utf-8"))
-    watch = {x["code"] + ".T": x for x in base.get("daywatch", [])}
+    watch = {x["code"] + ".T": x for x in base.get("daywatch", []) + base.get("similar", [])}
     if not watch:
         log("デイトレ監視リストが空です")
         return
@@ -261,7 +305,7 @@ def live():
                           "c": r(C), "prev": prev, "chg": r((C / prev - 1) * 100, 2), "gap": r(gap, 2),
                           "rng": r((H - L) / prev * 100, 2), "pace": r(pace, 2), "vwd": r((C / VW - 1) * 100, 2),
                           "o": r(O), "hi": r(H), "lo": r(L), "vw": r(VW), "tv": r(C * V / 1e8, 1),
-                          "atr": w.get("atr"), "trend": w.get("trend"), "tags": tags,
+                          "atr": w.get("atr"), "trend": w.get("trend"), "kx": w.get("kx"), "tags": tags,
                           "spark": {"c": [r(x) for x in d["Close"]], "m": [r(x) for x in vw]}})
             last_ts = max(last_ts, idx[-1]) if last_ts is not None else idx[-1]
         except Exception as e:
@@ -270,7 +314,11 @@ def live():
     asof = (last_ts + dt.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M") if last_ts is not None else None
     is_today = last_ts is not None and last_ts.date() == now.date()
     items.sort(key=lambda x: -((x["pace"] or 0) * max(x["chg"] or 0, 0.1)))
+    refc = next((x["chg"] for x in items if x["code"] == base.get("ref")), None)
+    for x in items:                                       # 基準銘柄（キオクシア）より強いか
+        x["vsref"] = r(x["chg"] - refc, 2) if refc is not None and x["chg"] is not None else None
     out = {"updated": now.strftime("%Y-%m-%d %H:%M"), "asof": asof, "open": bool(is_today and elapsed_min(now) < SESSION_MIN),
+           "ref": base.get("ref"), "ref_chg": refc,
            "watch_from": base.get("asof"), "count": len(items), "items": items}
     save(OUT_LIVE, out)
     log(f"完了：{len(items)}銘柄（{asof} 時点）")

@@ -187,6 +187,16 @@ tr.detail td{background:var(--paper);white-space:normal;text-align:left;font-siz
 .tm span{color:var(--sub);white-space:nowrap}.tm b{font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:700}
 .tact{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .tact a.btn{text-decoration:none}
+#planSet small{font-size:11px;color:var(--sub)}
+.pl h3{font-size:16px;margin:0 0 4px;font-weight:900}.pl .lead{margin-bottom:8px}
+.pc{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:8px;background:var(--card)}
+.pc .rk{display:inline-block;min-width:1.6em;height:1.6em;line-height:1.6em;text-align:center;border-radius:50%;background:var(--ink);color:var(--paper);font-size:12px;font-weight:900;margin-right:6px}
+.pc .big{font-size:15px;font-weight:900;font-variant-numeric:tabular-nums}
+.pc .spark{height:40px;margin:4px 0}
+.psum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:10px}
+.psum div{background:var(--paper);border-radius:8px;padding:6px 8px;font-size:11px;color:var(--sub)}.psum b{display:block;font-size:15px;color:var(--ink);font-variant-numeric:tabular-nums}
+.mkt{display:inline-block;font-size:12px;font-weight:700;padding:2px 10px;border-radius:999px;margin-bottom:8px}
+.mkt.good{background:var(--pass-bg);color:var(--pass)}.mkt.bad{background:var(--fail-bg);color:var(--fail)}.mkt.mid{background:var(--gold-bg);color:var(--gold)}
 #trStatus{font-size:12px;color:var(--sub);margin:0 0 8px}
 #trExplain{font-size:12px;line-height:1.6;margin:0 0 10px;padding:8px 10px;border-left:3px solid var(--gold);background:var(--gold-bg);border-radius:0 6px 6px 0}
 @media (max-width:520px){#trList{grid-template-columns:1fr}}
@@ -440,18 +450,27 @@ tr.detail td{background:var(--paper);white-space:normal;text-align:left;font-siz
     <p class="lead" style="margin-bottom:6px">チャートの形から短期売買の候補を機械的に抜き出します（毎日16時に全上場株を判定、場中は30分ごとに更新）。</p>
     <p id="trStatus" role="status">読み込み中…</p>
     <div class="seg" id="trSeg" role="group" aria-label="候補の種類">
+      <button type="button" data-k="plan" aria-pressed="true">★ 厳選プラン</button>
       <button type="button" data-k="live" aria-pressed="false">場中デイトレ<small id="trN-live"></small></button>
+      <button type="button" data-k="sim" aria-pressed="false">キオクシア連動<small id="trN-sim"></small></button>
       <button type="button" data-k="day" aria-pressed="false">デイトレ監視<small id="trN-day"></small></button>
-      <button type="button" data-k="swing" aria-pressed="true">スイング押し目<small id="trN-swing"></small></button>
+      <button type="button" data-k="swing" aria-pressed="false">スイング押し目<small id="trN-swing"></small></button>
       <button type="button" data-k="brk" aria-pressed="false">初動<small id="trN-brk"></small></button>
     </div>
     <p id="trExplain"></p>
-    <div class="grid" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
+    <div class="grid" id="planSet" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+      <label class="f">デイトレ資金（1回の上限）<input id="pDay" type="number" inputmode="numeric" min="0" step="10" value="400"><small>万円</small></label>
+      <label class="f">スイング資金（合計）<input id="pSwing" type="number" inputmode="numeric" min="0" step="10" value="600"><small>万円</small></label>
+      <label class="f">1銘柄の最大損失<select id="pRisk"><option value="1">スイング資金の1%</option><option value="1.5">1.5%</option><option value="2" selected>2%</option><option value="3">3%</option></select></label>
+      <label class="f">デイトレの最低株価<select id="pMinPx"><option value="0">指定なし</option><option value="500">500円以上</option><option value="1000" selected>1,000円以上</option><option value="3000">3,000円以上</option></select></label>
+    </div>
+    <div class="grid" id="trFilt" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
       <label class="f">100株の金額<select id="trBudget"><option value="0">指定なし</option><option value="100000">10万以下</option><option value="300000">30万以下</option><option value="500000">50万以下</option><option value="1000000">100万以下</option></select></label>
       <label class="f">市場<select id="trMkt"><option value="">すべて</option><option>プライム</option><option>スタンダード</option><option>グロース</option></select></label>
       <label class="f" id="trSortL">並び順<select id="trSort"></select></label>
     </div>
   </div>
+  <div id="planOut"></div>
   <div id="trList"></div>
   <p class="msg" id="trEmpty" style="display:none"></p>
   <div class="panel" style="margin-top:14px">
@@ -1468,13 +1487,17 @@ renderCrits();fillNeed();applyStrat('hybrid');syncModes();initBuy();loadAuto(tru
 if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)&&!/claude\.ai|claudeusercontent/.test(location.hostname)){
   window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
 /* ---------- トレード候補 ---------- */
-const TR={d:null,l:null,k:'swing',loaded:0,timer:null,err:''};
+const TR={d:null,l:null,k:'plan',loaded:0,timer:null,err:''};
 const TR_INFO={
+  plan:'資金と損切りの幅から、銘柄と株数まで決めます。デイトレは「値幅が大きい×キオクシアに似た動き×売買代金」の上位5銘柄（場中は当日の勢いで並べ替え）。スイングは「反発確認・初動・損益比」の高い順に、業種と値動きが重ならないよう3〜5銘柄に分散します。',
+  sim:'キオクシア（285A）と直近60日の値動きの相関が0.5以上で、株価1,000円以上・売買代金20億円以上の銘柄です。相関1.0に近いほど同じように動きます。',
   live:'場中の値動きです（約20分遅れ）。前日に選んだ「デイトレ監視リスト」の中から、出来高が普段より多く、値上がりしている順に並べます。「前日高値超え」「VWAP上」「出来高急増」がそろう銘柄が、勢いのある候補です。',
   day:'翌日のデイトレ監視リストです。売買代金が1日平均5億円以上（すぐ売り買いできる）、かつ1日の平均値幅が2.5%以上（値動きが大きい）の銘柄を、値幅×売買代金の大きい順に並べます。',
   swing:'上昇トレンド（25日線が上向きで75日線より上）の銘柄が、25日線まで下がってきたものです。「反発確認」は25日線の上で前日高値を超えた銘柄。「押し目」はまだ反発していないので、反発を待ってからが基本です。',
   brk:'動き出したばかりの銘柄です。「高値ブレイク」は60日間の高値を出来高2倍以上で更新、「25日線上抜け」は25日線の下から出来高1.5倍以上で上に抜けたものです。翌日に高値を追いかけすぎないよう、損切り価格を先に決めてください。'};
 const TR_SORT={
+  sim:[['kx','連動度'],['atr','値幅'],['tv','売買代金']],
+  plan:[],
   live:[['mom','勢い'],['chg','値上がり率'],['pace','出来高'],['rng','値幅']],
   day:[['score','総合'],['atr','値幅'],['tv','売買代金']],
   swing:[['def','標準'],['rr','損益比'],['s25','傾き']],
@@ -1503,10 +1526,12 @@ function trCard(x,k){
     m=[['前日比',`<b class="${cls(x.chg)}">${fmtPct(x.chg,2)}</b>`],['出来高ペース',`<b>${x.pace==null?'－':x.pace.toFixed(1)+'倍'}</b>`],
        ['寄付のギャップ',`<b class="${cls(x.gap)}">${fmtPct(x.gap)}</b>`],['当日の値幅',`<b>${fmtPct(x.rng).replace('+','')}</b>`],
        ['VWAP',`<b>${fmtP(x.vw)}（${fmtPct(x.vwd)}）</b>`],['高値／安値',`<b>${fmtP(x.hi)}／${fmtP(x.lo)}</b>`],
-       ['当日の売買代金',`<b>${x.tv==null?'－':x.tv+'億円'}</b>`],['100株',`<b>${yen(lot)}円</b>`]];}
-  else if(k==='day'){tags=[x.trend+'トレンド'].concat(x.tags||[]);
+       ['当日の売買代金',`<b>${x.tv==null?'－':x.tv+'億円'}</b>`],['100株',`<b>${yen(lot)}円</b>`]];
+    if(x.kx!=null)m.push(['キオクシア連動',`<b>${x.kx.toFixed(2)}</b>`]);if(x.vsref!=null)m.push(['キオクシア比',`<b class="${cls(x.vsref)}">${fmtPct(x.vsref)}</b>`]);}
+  else if(k==='day'||k==='sim'){tags=[x.trend+'トレンド'].concat(x.tags||[]);
     m=[['平均値幅（1日）',`<b>${x.atr}%</b>`],['売買代金',`<b>${x.tv}億円</b>`],['前日比',`<b class="${cls(x.chg)}">${fmtPct(x.chg,2)}</b>`],
-       ['25日線との差',`<b>${fmtPct(x.d25)}</b>`],['前日高値',`<b>${fmtP(x.h)}</b>`],['前日安値',`<b>${fmtP(x.l)}</b>`],['100株',`<b>${yen(lot)}円</b>`]];}
+       ['25日線との差',`<b>${fmtPct(x.d25)}</b>`],['前日高値',`<b>${fmtP(x.h)}</b>`],['前日安値',`<b>${fmtP(x.l)}</b>`],['100株',`<b>${yen(lot)}円</b>`]];
+    if(x.kx!=null)m.push(['キオクシア連動',`<b>${x.kx.toFixed(2)}</b>`]);}
   else if(k==='swing'){tags=[x.sig];
     m=[['25日線',`<b>${fmtP(x.ma25)}（${fmtPct(x.d25)}）</b>`],['損切り',`<b class="dn">${fmtP(x.stop)}（${pct(x.stop,x.c)}）</b>`],
        ['目標（高値）',`<b class="up">${x.tgt?fmtP(x.tgt)+'（'+pct(x.tgt,x.c)+'）':'高値圏'}</b>`],['損益比',`<b>${x.rr?'1 : '+x.rr:'－'}</b>`],
@@ -1523,16 +1548,17 @@ function trCard(x,k){
     <div class="tm">${m.map(([a,b])=>`<div><span>${a}</span>${b}</div>`).join('')}</div>
     <div class="tact"><button class="btn ghost sm trcopy" type="button" data-code="${code}" style="white-space:nowrap">📋 コピー</button>
       <a class="btn ghost sm" href="https://kabutan.jp/stock/news?code=${code}" target="_blank" rel="noopener">材料（株探）</a>
-      <a class="btn ghost sm" href="https://kabutan.jp/stock/chart?code=${code}" target="_blank" rel="noopener">チャート</a></div></div>`;
+      <a class="btn ghost sm" href="https://kabutan.jp/stock/chart?code=${code}" target="_blank" rel="noopener">チャート</a>
+      ${xBtn(x)}</div></div>`;
 }
 function trItems(k){
   const d=TR.d||{},l=TR.l||{};
-  return k==='live'?(l.items||[]):k==='day'?(d.daywatch||[]):k==='swing'?(d.swing||[]):(d.breakout||[]);
+  return k==='live'?(l.items||[]):k==='day'?(d.daywatch||[]):k==='swing'?(d.swing||[]):k==='sim'?(d.similar||[]):k==='brk'?(d.breakout||[]):[];
 }
 function trSorted(k,xs){
   const s=$('#trSort').value,by=f=>(a,b)=>(f(b)??-1e9)-(f(a)??-1e9);
   const f={mom:x=>(x.pace||0)*Math.max(x.chg||0,0.1),chg:x=>x.chg,pace:x=>x.pace,rng:x=>x.rng,score:x=>x.score,atr:x=>x.atr,tv:x=>x.tv,
-    rr:x=>x.rr,s25:x=>x.s25,vr:x=>x.vr}[s];
+    rr:x=>x.rr,s25:x=>x.s25,vr:x=>x.vr,kx:x=>x.kx}[s];
   if(!f)return xs;   // 既定の並び（作成時の順）
   return [...xs].sort(by(f));
 }
@@ -1541,11 +1567,15 @@ function renderTrade(){
   document.querySelectorAll('#trSeg button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===k));
   $('#trExplain').textContent=TR_INFO[k];
   const ss=$('#trSort');if(ss.dataset.k!==k){ss.innerHTML=TR_SORT[k].map(([v,t])=>`<option value="${v}">${t}</option>`).join('');ss.dataset.k=k;}
-  ['live','day','swing','brk'].forEach(x=>{const n=trItems(x).length;$('#trN-'+x).textContent=(TR.d||TR.l)?n:'';});
+  ['live','day','swing','brk','sim'].forEach(x=>{const n=trItems(x).length;$('#trN-'+x).textContent=(TR.d||TR.l)?n:'';});
   const d=TR.d,l=TR.l,st=[];
   if(d)st.push(`日足：${esc(d.asof||'－')}の終値で判定（${esc(d.updated||'')}更新・${(d.scanned||0).toLocaleString()}銘柄）`);
   if(l)st.push(l.open?`場中：${esc(l.asof||'')}時点（約20分遅れ）`:`場中：${esc((l.asof||'').slice(5)||'－')}時点のデータ（取引時間外）`);
   $('#trStatus').textContent=st.length?st.join('　／　'):(TR.err||'読み込み中…');
+  const isPlan=k==='plan';
+  $('#planSet').style.display=isPlan?'':'none';$('#trFilt').style.display=isPlan?'none':'';
+  $('#planOut').innerHTML=isPlan&&(d||l)?renderPlan():'';
+  if(isPlan){$('#trList').innerHTML='';const em0=$('#trEmpty');em0.style.display=d?'none':'block';em0.textContent=TR.err||'データを読み込んでいます…';bindCopy($('#planOut'));return;}
   const bud=+$('#trBudget').value,mk=$('#trMkt').value;
   const all=trItems(k);
   const xs=trSorted(k,all.filter(x=>(!bud||x.c*100<=bud)&&(!mk||x.mkt===mk))).slice(0,80);
@@ -1555,17 +1585,99 @@ function renderTrade(){
   em.textContent=!d&&!l?(TR.err||'データを読み込んでいます…')
     :!all.length?(k==='live'?'場中のデータはまだありません。平日9:15〜15:15に30分ごとに更新されます。':'今日はこの条件に合う銘柄がありません。')
     :'絞り込みの条件に合う銘柄がありません。「100株の金額」や「市場」を広げてください。';
-  $('#trList').querySelectorAll('.trcopy').forEach(bt=>bt.onclick=async()=>{const code=bt.dataset.code;let ok=false;
+  bindCopy($('#trList'));
+}
+function bindCopy(root){root.querySelectorAll('.trcopy').forEach(bt=>bt.onclick=async()=>{const code=bt.dataset.code;let ok=false;
     try{await navigator.clipboard.writeText(code);ok=true;}catch(e){}
     if(!ok){const t=document.createElement('textarea');t.value=code;document.body.appendChild(t);t.select();try{ok=document.execCommand('copy');}catch(e){}t.remove();}
-    bt.textContent=ok?'✓ コピー済み':code;setTimeout(()=>{bt.textContent='📋 コピー';},2000);});
+    bt.textContent=ok?'✓ コピー済み':code;setTimeout(()=>{bt.textContent='📋 コピー';},2000);});}
+const xBtn=x=>`<a class="btn ghost sm" href="https://x.com/search?q=${encodeURIComponent(x.name.replace(/[ 　]/g,'')+' OR '+x.code)}&f=live" target="_blank" rel="noopener">Xの反応</a>`;
+/* ---- 厳選プラン ---- */
+const PLAN_KEY='kabu-trade-plan';
+function planCfg(){return {day:clampNum($('#pDay').value,0,1e5,400)*1e4,swing:clampNum($('#pSwing').value,0,1e5,600)*1e4,
+  risk:clampNum($('#pRisk').value,0.1,10,2)/100,minPx:clampNum($('#pMinPx').value,0,1e6,1000)};}
+function rets(sp){const c=(sp&&sp.c)||[],o=[];for(let i=1;i<c.length;i++)o.push(c[i]!=null&&c[i-1]?c[i]/c[i-1]-1:null);return o;}
+function corr(a,b){const n=Math.min(a.length,b.length);let xs=[],ys=[];for(let i=0;i<n;i++){const x=a[a.length-n+i],y=b[b.length-n+i];if(x!=null&&y!=null){xs.push(x);ys.push(y);}}
+  if(xs.length<20)return 0;const mx=xs.reduce((p,q)=>p+q)/xs.length,my=ys.reduce((p,q)=>p+q)/ys.length;let sxy=0,sx=0,sy=0;
+  xs.forEach((x,i)=>{sxy+=(x-mx)*(ys[i]-my);sx+=(x-mx)**2;sy+=(ys[i]-my)**2;});return sx&&sy?sxy/Math.sqrt(sx*sy):0;}
+function pickDay(cfg){
+  const d=TR.d||{},l=TR.l||{},pool={};
+  (d.daywatch||[]).concat(d.similar||[]).forEach(x=>{pool[x.code]=pool[x.code]||x;});
+  const live=l.open?Object.fromEntries((l.items||[]).map(x=>[x.code,x])):{};
+  const xs=Object.values(pool).filter(x=>x.c>=cfg.minPx&&(x.tv||0)>=20&&x.atr).map(x=>{
+    const kx=Math.max(x.kx||0,0),liq=Math.min(1,(x.tv||0)/50),tr=x.trend==='上昇'?1.15:x.trend==='下降'?0.85:1;
+    let sc=x.atr*(1+kx)*liq*tr;const lv=live[x.code];
+    if(lv){sc*=(1+Math.max(lv.chg||0,0)/5)*Math.min(Math.max(lv.pace||0,0.3),3)/1.5;
+      if((lv.tags||[]).includes('前日高値超え'))sc*=1.2;if((lv.tags||[]).includes('VWAP下'))sc*=0.8;}
+    const sh=Math.floor(cfg.day/(x.c*100))*100;
+    return {...x,lv,sc,sh};}).filter(x=>x.sh>=100).sort((a,b)=>b.sc-a.sc);
+  return xs.slice(0,5);
 }
+function pickSwing(cfg,N){
+  const d=TR.d||{},pool=[];
+  (d.swing||[]).forEach(x=>{if((x.tv||0)>=5&&x.rr!=null&&x.rr>=1.5)pool.push({...x,kind:'swing',tgt:x.tgt,rr:x.rr});});
+  (d.breakout||[]).forEach(x=>{if((x.tv||0)>=5&&(x.vr||0)>=1.5&&(x.d25||0)<=10&&x.stop<x.c){const tgt=x.c+2*(x.c-x.stop);pool.push({...x,kind:'brk',tgt,rr:2,assumed:true});}});
+  const base={反発確認:3,高値ブレイク:2.5,'25日線上抜け':2,押し目:1.2};
+  pool.forEach(x=>{x.sc=(base[x.sig]||1)+Math.min(x.rr,4)*0.5+Math.min(Math.max(x.s25||0,0),3)*0.3+((x.tv||0)>=20?0.3:0);});
+  pool.sort((a,b)=>b.sc-a.sc);
+  const per=cfg.swing/N,riskCap=cfg.swing*cfg.risk,picked=[],skipped=[];
+  for(const x of pool){
+    if(picked.length>=N)break;
+    if(picked.some(p=>p.code===x.code))continue;
+    if(picked.some(p=>p.sector===x.sector)){skipped.push([x,'同じ業種']);continue;}
+    const r=rets(x.spark);if(picked.some(p=>corr(r,rets(p.spark))>0.7)){skipped.push([x,'値動きが似ている']);continue;}
+    const risk1=x.c-x.stop;if(risk1<=0)continue;
+    const sh=Math.floor(Math.min(per/x.c,riskCap/risk1)/100)*100;
+    if(sh<100){skipped.push([x,'100株でも予算か損失の上限を超える']);continue;}
+    picked.push({...x,sh,amt:sh*x.c,loss:sh*risk1,gain:sh*(x.tgt-x.c)});
+  }
+  return {picked,skipped,per,riskCap};
+}
+function renderPlan(){
+  const cfg=planCfg(),d=TR.d||{},l=TR.l||{},m=d.market;
+  const N=!m?4:m.state==='追い風'?5:m.state==='逆風'?3:4;
+  const mk=m?`<span class="mkt ${m.state==='追い風'?'good':m.state==='逆風'?'bad':'mid'}">地合い：${m.state}（TOPIX ${fmtPct(m.d25)} vs 25日線）</span>`:'';
+  const day=pickDay(cfg),sw=pickSwing(cfg,N);
+  const liveOn=l.open&&(l.items||[]).length;
+  const dayCards=day.map((x,i)=>{const a=x.atr/100,lv=x.lv;
+    return `<div class="pc"><div class="tch"><span class="rk">${i+1}</span><b>${esc(x.name)}</b><span class="sub">${esc(x.code)}・${esc(x.sector)}</span>
+      <span class="px">${fmtP(lv?lv.c:x.c)}円 ${lv?`<small class="${cls(lv.chg)}">${fmtPct(lv.chg)}</small>`:''}</span></div>
+      <div class="tags">${[x.trend+'トレンド'].concat(lv?lv.tags:x.tags||[]).filter(Boolean).map(tag).join('')}</div>
+      <div class="tm"><div><span>株数（${man(cfg.day)}）</span><b class="big">${x.sh.toLocaleString()}株</b></div><div><span>金額</span><b>${yen(x.sh*x.c)}円</b></div>
+        <div><span>1日の平均値幅</span><b>${x.atr}%（${fmtP(x.c*a)}円）</b></div><div><span>キオクシア連動</span><b>${x.kx==null?'－':x.kx.toFixed(2)}</b></div>
+        <div><span>損切り目安</span><b class="dn">−${(x.atr*0.5).toFixed(1)}%（約${man(x.sh*x.c*a*0.5)}）</b></div><div><span>利確目安</span><b class="up">+${x.atr.toFixed(1)}%（約${man(x.sh*x.c*a)}）</b></div>
+        <div><span>売買代金（平均）</span><b>${x.tv}億円</b></div>${lv?`<div><span>出来高ペース</span><b>${lv.pace==null?'－':lv.pace.toFixed(1)+'倍'}</b></div>`:`<div><span>前日高値／安値</span><b>${fmtP(x.h)}／${fmtP(x.l)}</b></div>`}</div>
+      <div class="tact"><button class="btn ghost sm trcopy" type="button" data-code="${esc(x.code)}">📋 コピー</button>${xBtn(x)}
+        <a class="btn ghost sm" href="https://kabutan.jp/stock/news?code=${esc(x.code)}" target="_blank" rel="noopener">材料</a></div></div>`;}).join('');
+  const P=sw.picked,tot=P.reduce((a,x)=>a+x.amt,0),tl=P.reduce((a,x)=>a+x.loss,0),tg=P.reduce((a,x)=>a+x.gain,0);
+  const swCards=P.map((x,i)=>`<div class="pc"><div class="tch"><span class="rk">${i+1}</span><b>${esc(x.name)}</b><span class="sub">${esc(x.code)}・${esc(x.sector)}</span>
+      <span class="px">${fmtP(x.c)}円</span></div>
+      <div class="tags">${tag(x.sig)}${x.sig==='押し目'?'<span class="tg">反発（前日高値超え）を待って買う</span>':''}</div>
+      ${trSpark(x.spark,'swing')}
+      <div class="tm"><div><span>株数</span><b class="big">${x.sh.toLocaleString()}株</b></div><div><span>金額</span><b>${yen(x.amt)}円</b></div>
+        <div><span>損切り（逆指値）</span><b class="dn">${fmtP(x.stop)}（${fmtPct((x.stop/x.c-1)*100)}）</b></div><div><span>${x.assumed?'目標（損切り幅×2）':'目標（直近高値）'}</span><b class="up">${fmtP(x.tgt)}（${fmtPct((x.tgt/x.c-1)*100)}）</b></div>
+        <div><span>損切り時の損失</span><b class="dn">−${man(x.loss)}</b></div><div><span>目標時の利益</span><b class="up">+${man(x.gain)}</b></div>
+        <div><span>損益比</span><b>1 : ${x.rr}</b></div><div><span>売買代金（平均）</span><b>${x.tv}億円</b></div></div>
+      <div class="tact"><button class="btn ghost sm trcopy" type="button" data-code="${esc(x.code)}">📋 コピー</button>${xBtn(x)}
+        <a class="btn ghost sm" href="https://kabutan.jp/stock/news?code=${esc(x.code)}" target="_blank" rel="noopener">材料</a></div></div>`).join('');
+  return `<div class="panel pl">${mk}<h3>デイトレ厳選 ${day.length}銘柄</h3>
+    <p class="lead">${liveOn?`場中（${esc(l.asof.slice(11))}時点・約20分遅れ）の勢いで並べ替えています。`:'前日の値動きから選んだ「明日の監視候補」です。'}1回の売買は${man(cfg.day)}まで。上から順に板とXで勢いを確かめ、1〜2銘柄に絞って入ってください。損切り・利確の目安は1日の平均値幅（ATR）の半分・1倍です。</p>
+    ${dayCards||'<p class="msg">条件に合う銘柄がありません（最低株価を下げると候補が増えます）。</p>'}</div>
+  <div class="panel pl"><h3>スイング厳選 ${P.length}銘柄（目安${N}銘柄）</h3>
+    <p class="lead">資金${man(cfg.swing)}を${N}つに分け（1銘柄あたり最大${man(sw.per)}）、損切りした時の損失が1銘柄${man(sw.riskCap)}以内になる株数にしています。業種と値動きが重ならないように選んでいます。${m&&m.state==='逆風'?'地合いが逆風なので、銘柄数を3つに減らしています。':''}</p>
+    ${swCards||'<p class="msg">今日は条件に合う銘柄がありません。無理に買わず、現金で待つのも戦略です。</p>'}
+    ${P.length?`<div class="psum"><div>合計金額<b>${man(tot)}</b></div><div>全部損切りの時<b class="dn">−${man(tl)}</b></div><div>全部目標の時<b class="up">+${man(tg)}</b></div></div>
+      ${cfg.swing-tot>cfg.swing*0.15?`<p class="note">${man(cfg.swing-tot)}は使わずに残ります。損切りまでの幅が広い銘柄は、損失を抑えるため株数を減らしているためです。</p>`:''}`:''}
+    ${sw.skipped.length?`<details class="note" style="margin-top:8px"><summary>外した候補（${sw.skipped.length}件）</summary>${sw.skipped.slice(0,10).map(([x,why])=>`${esc(x.name)}（${esc(x.code)}）：${why}`).join('<br>')}</details>`:''}</div>`;
+}
+function savePlan(){try{localStorage.setItem(PLAN_KEY,JSON.stringify({d:$('#pDay').value,s:$('#pSwing').value,r:$('#pRisk').value,m:$('#pMinPx').value}));}catch(e){}}
+try{const v=JSON.parse(localStorage.getItem(PLAN_KEY)||'null');if(v){$('#pDay').value=v.d;$('#pSwing').value=v.s;$('#pRisk').value=v.r;$('#pMinPx').value=v.m;}}catch(e){}
+['#pDay','#pSwing','#pRisk','#pMinPx'].forEach(id=>$(id).addEventListener('change',()=>{savePlan();renderTrade();}));
 async function loadTrade(){
   const get=async f=>{try{const r=await fetch(f+'?t='+Date.now(),{cache:'no-store'});if(!r.ok)return null;return await r.json();}catch(e){return null;}};
   const [d,l]=await Promise.all([get('trade.json'),get('trade_live.json')]);
   if(d)TR.d=d;if(l)TR.l=l;
   TR.err=!d&&!l?'トレード候補のデータがまだありません。平日16時の自動更新のあとに表示されます。':'';
-  if(!TR.loaded&&TR.l&&TR.l.open)TR.k='live';    // 場中に初めて開いた時は場中デイトレを表示
   TR.loaded=Date.now();renderTrade();
 }
 function tradeVisible(){const s=$('#trade');return s&&s.classList.contains('on')&&document.visibilityState!=='hidden';}
