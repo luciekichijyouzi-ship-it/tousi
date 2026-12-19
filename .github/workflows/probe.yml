@@ -1,0 +1,14 @@
+name: probe（一時的な確認・後で削除）
+on:
+  push:
+    branches: [main]
+    paths: [probe.py, .github/workflows/probe.yml]
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - run: python probe.py
