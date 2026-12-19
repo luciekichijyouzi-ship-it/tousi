@@ -1629,8 +1629,14 @@ function pickSwing(cfg,N){
     const risk1=x.c-x.stop;if(risk1<=0)continue;
     const sh=Math.floor(Math.min(per/x.c,riskCap/risk1)/100)*100;
     if(sh<100){skipped.push([x,'100株でも予算か損失の上限を超える']);continue;}
-    picked.push({...x,sh,amt:sh*x.c,loss:sh*risk1,gain:sh*(x.tgt-x.c)});
+    picked.push({...x,sh,risk1});
   }
+  // 余った資金で、順位の高い銘柄から100株ずつ買い増す（損失の上限・1銘柄の予算の1.3倍・資金合計は守る）
+  let used=picked.reduce((a,x)=>a+x.sh*x.c,0),more=true;
+  while(more){more=false;
+    for(const x of picked){const add=100*x.c;
+      if(used+add<=cfg.swing&&(x.sh+100)*x.c<=per*1.3&&(x.sh+100)*x.risk1<=riskCap){x.sh+=100;used+=add;more=true;}}}
+  picked.forEach(x=>{x.amt=x.sh*x.c;x.loss=x.sh*x.risk1;x.gain=x.sh*(x.tgt-x.c);});
   return {picked,skipped,per,riskCap};
 }
 function renderPlan(){
@@ -1645,7 +1651,7 @@ function renderPlan(){
       <div class="tags">${[x.trend+'トレンド'].concat(lv?lv.tags:x.tags||[]).filter(Boolean).map(tag).join('')}</div>
       <div class="tm"><div><span>株数（${man(cfg.day)}）</span><b class="big">${x.sh.toLocaleString()}株</b></div><div><span>金額</span><b>${yen(x.sh*x.c)}円</b></div>
         <div><span>1日の平均値幅</span><b>${x.atr}%（${fmtP(x.c*a)}円）</b></div><div><span>キオクシア連動</span><b>${x.kx==null?'－':x.kx.toFixed(2)}</b></div>
-        <div><span>損切り目安</span><b class="dn">−${(x.atr*0.5).toFixed(1)}%（約${man(x.sh*x.c*a*0.5)}）</b></div><div><span>利確目安</span><b class="up">+${x.atr.toFixed(1)}%（約${man(x.sh*x.c*a)}）</b></div>
+        <div><span>損切り目安</span><b class="dn">−${(x.atr*0.25).toFixed(1)}%（約${man(x.sh*x.c*a*0.25)}）</b></div><div><span>利確目安</span><b class="up">+${(x.atr*0.5).toFixed(1)}%（約${man(x.sh*x.c*a*0.5)}）</b></div>
         <div><span>売買代金（平均）</span><b>${x.tv}億円</b></div>${lv?`<div><span>出来高ペース</span><b>${lv.pace==null?'－':lv.pace.toFixed(1)+'倍'}</b></div>`:`<div><span>前日高値／安値</span><b>${fmtP(x.h)}／${fmtP(x.l)}</b></div>`}</div>
       <div class="tact"><button class="btn ghost sm trcopy" type="button" data-code="${esc(x.code)}">📋 コピー</button>${xBtn(x)}
         <a class="btn ghost sm" href="https://kabutan.jp/stock/news?code=${esc(x.code)}" target="_blank" rel="noopener">材料</a></div></div>`;}).join('');
@@ -1661,13 +1667,13 @@ function renderPlan(){
       <div class="tact"><button class="btn ghost sm trcopy" type="button" data-code="${esc(x.code)}">📋 コピー</button>${xBtn(x)}
         <a class="btn ghost sm" href="https://kabutan.jp/stock/news?code=${esc(x.code)}" target="_blank" rel="noopener">材料</a></div></div>`).join('');
   return `<div class="panel pl">${mk}<h3>デイトレ厳選 ${day.length}銘柄</h3>
-    <p class="lead">${liveOn?`場中（${esc(l.asof.slice(11))}時点・約20分遅れ）の勢いで並べ替えています。`:'前日の値動きから選んだ「明日の監視候補」です。'}1回の売買は${man(cfg.day)}まで。上から順に板とXで勢いを確かめ、1〜2銘柄に絞って入ってください。損切り・利確の目安は1日の平均値幅（ATR）の半分・1倍です。</p>
+    <p class="lead">${liveOn?`場中（${esc(l.asof.slice(11))}時点・約20分遅れ）の勢いで並べ替えています。`:'前日の値動きから選んだ「明日の監視候補」です。'}1回の売買は${man(cfg.day)}まで。上から順に板とXで勢いを確かめ、1〜2銘柄に絞って入ってください。損切り・利確の目安は1日の平均値幅の1/4・1/2（損益比1:2）です。損切りは逆指値で先に置いてください。</p>
     ${dayCards||'<p class="msg">条件に合う銘柄がありません（最低株価を下げると候補が増えます）。</p>'}</div>
   <div class="panel pl"><h3>スイング厳選 ${P.length}銘柄（目安${N}銘柄）</h3>
     <p class="lead">資金${man(cfg.swing)}を${N}つに分け（1銘柄あたり最大${man(sw.per)}）、損切りした時の損失が1銘柄${man(sw.riskCap)}以内になる株数にしています。業種と値動きが重ならないように選んでいます。${m&&m.state==='逆風'?'地合いが逆風なので、銘柄数を3つに減らしています。':''}</p>
     ${swCards||'<p class="msg">今日は条件に合う銘柄がありません。無理に買わず、現金で待つのも戦略です。</p>'}
     ${P.length?`<div class="psum"><div>合計金額<b>${man(tot)}</b></div><div>全部損切りの時<b class="dn">−${man(tl)}</b></div><div>全部目標の時<b class="up">+${man(tg)}</b></div></div>
-      ${cfg.swing-tot>cfg.swing*0.15?`<p class="note">${man(cfg.swing-tot)}は使わずに残ります。損切りまでの幅が広い銘柄は、損失を抑えるため株数を減らしているためです。</p>`:''}`:''}
+      ${cfg.swing-tot>cfg.swing*0.15?`<p class="note">${man(cfg.swing-tot)}は使わずに残ります。100株単位の端数と、損切り時の損失を上限以内に抑えるためです。</p>`:''}`:''}
     ${sw.skipped.length?`<details class="note" style="margin-top:8px"><summary>外した候補（${sw.skipped.length}件）</summary>${sw.skipped.slice(0,10).map(([x,why])=>`${esc(x.name)}（${esc(x.code)}）：${why}`).join('<br>')}</details>`:''}</div>`;
 }
 function savePlan(){try{localStorage.setItem(PLAN_KEY,JSON.stringify({d:$('#pDay').value,s:$('#pSwing').value,r:$('#pRisk').value,m:$('#pMinPx').value}));}catch(e){}}
