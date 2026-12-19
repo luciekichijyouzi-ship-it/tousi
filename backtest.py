@@ -288,6 +288,17 @@ def main():
         res["by_kind"][k] = summarize(s)
         res["by_kind_regime"][k] = {g: summarize(s[s.regime == g]) for g in ("追い風", "どちらでもない", "逆風")} if len(s) else {}
         res["by_year"][k] = {str(y): summarize(s[s.date.dt.year == y]) for y in sorted(s.date.dt.year.unique())} if len(s) else {}
+    try:
+        res.update(robustness(data, uni, regime, mret60, mk))
+        log(f'近い条件でプラス {res["sens_pos"]}%・両期間プラス {res["sens_both"]}%・滑り3倍 {res["stress"]}')
+        for g in res["sens"][:12]:
+            log("近い条件", g["vr"], g["atr"], g["ma"], g["tp"], "n", g["n"], "平均", g["avg"], "勝", g["win"], "PF", g["pf"], "〜25", g["is"], "26", g["oos"])
+        for g in res["portfolio"]:
+            log("口座", g["rule"][:12], g["risk"], g["slots"], "年率", g["cagr"], "最大DD", g["maxdd"], "最悪月", g["worst_m"], "勝ち月", g["pos_m"], "取引", g["trades"], "連敗", g["streak"], "投資率", g["expo"], g["by_year"])
+    except Exception as e:
+        import traceback
+        log(f"頑健性・口座シミュレーションで失敗（続行）: {e}")
+        log(traceback.format_exc(limit=4)[-800:])
     trade.save(OUT, res)
     log(f"完了（{(time.time() - t0) / 60:.1f}分）")
     log("基準（条件なし）", res["baseline"])
@@ -299,3 +310,178 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# ---------- 頑健性（近い条件でも勝てるか）と口座シミュレーション ----------
+def sim_up(d, ind, vr_th=1.5, atr_m=2.0, trail=25, tp_r=None, slip=SLIP, hold=None):
+    """25日線上抜けの買い。損切り＝終値−ATR×atr_m、売り＝終値が trail日線割れ、tp_r があれば +tp_r R で半分利確し残りは建値で守る"""
+    hold = hold or HOLD * 2
+    o, h, l, c = (d[k].astype(float).to_numpy() for k in ("Open", "High", "Low", "Close"))
+    v = np.nan_to_num(d["Volume"].astype(float).to_numpy())
+    idx = d.index
+    C = pd.Series(c)
+    ma25, ma75 = ind["ma25"], C.rolling(75).mean().to_numpy()
+    tr_ma = C.rolling(trail).mean().to_numpy()
+    tv = (C * v).rolling(20).mean().to_numpy()
+    v20 = pd.Series(v).shift(1).rolling(20).mean().to_numpy()
+    atr = ind["atr"]
+    out, busy = [], -1
+    for t in range(80, len(c) - 1):
+        if t <= busy:
+            continue
+        M = ma25[t]
+        if not (np.isfinite(M) and np.isfinite(ma75[t]) and c[t] >= trade.MIN_PRICE and tv[t] >= MIN_TV and v20[t] > 0):
+            continue
+        if not (c[t - 1] <= ma25[t - 1] and c[t] > M and v[t] / v20[t] >= vr_th and c[t] > o[t] and M >= ma25[t - 1] and M >= ma75[t] * 0.97):
+            continue
+        a = atr[t]
+        if not (np.isfinite(a) and a > 0):
+            continue
+        e = t + 1
+        entry = o[e] * (1 + slip)
+        stop = c[t] - atr_m * a
+        if not (np.isfinite(entry) and entry > stop):
+            continue
+        risk = entry - stop
+        tp = entry + tp_r * risk if tp_r else float("inf")
+        half, part, exit_p, why, k = False, 0.0, None, None, e
+        for k in range(e, min(e + hold, len(c))):
+            if l[k] <= stop:
+                exit_p, why = (min(o[k], stop) if k > e else stop), ("建値" if half else "損切り")
+                break
+            if not half and h[k] >= tp:
+                part = 0.5 * ((max(o[k], tp) if k > e else tp) * (1 - slip) / entry - 1)
+                half, stop = True, max(stop, entry)
+            if k > e and np.isfinite(tr_ma[k]) and c[k] < tr_ma[k]:
+                exit_p, why = c[k], "線割れ"
+                break
+        if exit_p is None:
+            if k < e + hold - 1:
+                continue
+            exit_p, why = c[k], "時間切れ"
+        cal = (idx[k] - idx[e]).days + 1
+        rest = exit_p * (1 - slip) / entry - 1
+        ret = (part + 0.5 * rest if half else rest) - RATE * cal / 365
+        out.append({"date": idx[t], "ed": idx[e], "xd": idx[k], "entry": entry, "stop0": c[t] - atr_m * a,
+                    "ret": ret, "r": ret / (risk / entry), "why": why, "days": int(k - e + 1), "rs": ind["ret60"][t]})
+        busy = k
+    return out
+
+
+def portfolio(tr, closes, dates, sectors, start=6e6, risk=0.01, slots=5):
+    """口座シミュレーション：資金600万円・現物相当（借入なし）。1回の損切りで資金の risk% を失う株数（100株単位）、
+    1銘柄は資金÷slots まで、同じ業種は同時に持たない。毎日の終値で評価して最大の落ち込みを測る"""
+    tr = tr.sort_values(["ed", "rs"], ascending=[True, False])
+    by_ed = {k: g for k, g in tr.groupby("ed")}
+    cash, eq, pos, curve, res_tr = start, start, [], [], []
+    for dday in dates:
+        for _, x in (by_ed.get(dday, pd.DataFrame()).iterrows() if dday in by_ed else []):
+            if len(pos) >= slots or any(p["code"] == x.code or p["sec"] == sectors.get(x.code) for p in pos):
+                continue
+            rk = 1 - x.stop0 / x.entry
+            if rk <= 0:
+                continue
+            val = min(eq * risk / rk, eq / slots, cash)
+            sh = math.floor(val / x.entry / 100) * 100
+            if sh < 100:
+                continue
+            cost = sh * x.entry
+            cash -= cost
+            pos.append({"code": x.code, "sec": sectors.get(x.code), "cost": cost, "entry": x.entry, "xd": x.xd, "ret": x.ret})
+        keep = []
+        for p in pos:
+            if p["xd"] <= dday:
+                cash += p["cost"] * (1 + p["ret"])
+                res_tr.append(p["ret"] * p["cost"])
+            else:
+                keep.append(p)
+        pos = keep
+        mtm = sum(p["cost"] * (closes[p["code"]].get(dday, p["entry"]) / p["entry"]) for p in pos)
+        eq = cash + mtm
+        curve.append((dday, eq, mtm / eq if eq > 0 else 0))
+    if not curve:
+        return None
+    s = pd.Series([e for _, e, _ in curve], index=[d for d, _, _ in curve])
+    dd = (s / s.cummax() - 1).min()
+    yrs = max((s.index[-1] - s.index[0]).days / 365.25, 0.1)
+    m = s.resample("ME").last().pct_change().dropna()
+    streak = cur = 0
+    for v in res_tr:
+        cur = cur + 1 if v <= 0 else 0
+        streak = max(streak, cur)
+    pnl = np.array(res_tr)
+    return {"risk": risk, "slots": slots, "final": round(float(s.iloc[-1])), "cagr": round(((s.iloc[-1] / start) ** (1 / yrs) - 1) * 100, 1),
+            "maxdd": round(float(dd) * 100, 1), "worst_m": round(float(m.min()) * 100, 1) if len(m) else None,
+            "pos_m": round(float((m > 0).mean()) * 100) if len(m) else None, "trades": len(res_tr),
+            "win": round(float((pnl > 0).mean()) * 100, 1) if len(pnl) else None, "streak": streak,
+            "expo": round(float(np.mean([x for _, _, x in curve])) * 100), "years": round(yrs, 1),
+            "by_year": {str(y): round((g.iloc[-1] / g.iloc[0] - 1) * 100, 1) for y, g in s.groupby(s.index.year)}}
+
+
+def robustness(data, uni, regime, mret60, mk):
+    """近い条件81通り × F3（追い風×TOPIXより強い）。2026年は答え合わせ用"""
+    sectors = dict(zip(uni["code"].astype(str), uni["sector"].astype(str)))
+    combos = [(vr, am, tm, tp) for vr in (1.3, 1.5, 2.0) for am in (1.5, 2.0, 3.0) for tm in (20, 25, 30) for tp in (None, 2, 3)]
+    rows = {cb: [] for cb in combos}
+    stress = []
+    for t, d in data.items():
+        if len(d) < 150:
+            continue
+        try:
+            ind = indicators(d)
+            for cb in combos:
+                for x in sim_up(d, ind, *cb):
+                    x["code"] = t[:-2]
+                    rows[cb].append(x)
+            for x in sim_up(d, ind, slip=SLIP * 3):
+                x["code"] = t[:-2]
+                stress.append(x)
+        except Exception as e:
+            log(f"{t}: 頑健性の検証を飛ばします {str(e)[:80]}")
+
+    def f3(lst):
+        df = pd.DataFrame(lst)
+        if df.empty:
+            return df
+        df["regime"] = [regime.get(x) for x in df.date] if regime is not None else None
+        df["m60"] = [mret60.get(x) for x in df.date] if mret60 is not None else np.nan
+        df["strong"] = (df.rs - df.m60) > 0.05
+        return df[(df.regime == "追い風") & df.strong]
+
+    sens = []
+    base = None
+    for cb, lst in rows.items():
+        df = f3(lst)
+        al = summarize(df) if len(df) else None
+        if not al:
+            continue
+        a, b = summarize(df[df.date.dt.year < 2026]), summarize(df[df.date.dt.year >= 2026])
+        item = {"vr": cb[0], "atr": cb[1], "ma": cb[2], "tp": cb[3], **al, "is": a and a["avg"], "oos": b and b["avg"]}
+        sens.append(item)
+        if cb == (1.5, 2.0, 25, None):
+            base = df
+    sens.sort(key=lambda g: -min(g["is"] if g["is"] is not None else -99, g["oos"] if g["oos"] is not None else -99))
+    st = f3(stress)
+    res = {"sens": sens, "sens_pos": round(sum(1 for g in sens if g["avg"] > 0) / max(len(sens), 1) * 100),
+           "sens_both": round(sum(1 for g in sens if (g["is"] or -1) > 0 and (g["oos"] or -1) > 0) / max(len(sens), 1) * 100),
+           "stress": summarize(st) if len(st) else None}
+    # 口座シミュレーション（採用ルール、と近い条件で一番安定していたもの）
+    closes = {c: {i: float(v) for i, v in data[c + ".T"]["Close"].items()} for c in set(base.code)} if base is not None and len(base) else {}
+    dates = [x for x in mk.index if base is not None and len(base) and x >= base.ed.min()] if mk is not None else []
+    port = []
+    if base is not None and len(base):
+        for rk in (0.005, 0.01, 0.02):
+            for sl in (3, 5, 8):
+                p = portfolio(base, closes, dates, sectors, risk=rk, slots=sl)
+                if p:
+                    port.append({"rule": "採用ルール", **p})
+        best = sens[0] if sens else None
+        if best and (best["vr"], best["atr"], best["ma"], best["tp"]) != (1.5, 2.0, 25, None):
+            bdf = f3(rows[(best["vr"], best["atr"], best["ma"], best["tp"])])
+            closes.update({c: {i: float(v) for i, v in data[c + ".T"]["Close"].items()} for c in set(bdf.code) if c not in closes})
+            for rk in (0.005, 0.01):
+                p = portfolio(bdf, closes, dates, sectors, risk=rk, slots=5)
+                if p:
+                    port.append({"rule": f'近い条件の最安定（出来高{best["vr"]}倍・損切り値幅×{best["atr"]}・{best["ma"]}日線・利確{best["tp"] or "なし"}）', **p})
+    res["portfolio"] = port
+    return res
