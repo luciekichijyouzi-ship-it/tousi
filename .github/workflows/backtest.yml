@@ -1,11 +1,6 @@
-name: スイングの検証（過去3年）
+name: スイングの検証（過去3年・旧版。手動実行のみ）
 
 on:
-  schedule:
-    - cron: "0 23 1-7 * 6"     # 毎月第1日曜 8:00 JST
-  push:
-    branches: [main]
-    paths: [backtest.py, .github/workflows/backtest.yml]
   workflow_dispatch:
 
 permissions:

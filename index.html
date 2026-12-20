@@ -468,8 +468,8 @@ tr.detail td{background:var(--paper);white-space:normal;text-align:left;font-siz
     <div class="grid" id="planSet" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
       <label class="f">デイトレ資金（1回の上限）<input id="pDay" type="number" inputmode="numeric" min="0" step="10" value="400"><small>万円</small></label>
       <label class="f">スイング資金（合計）<input id="pSwing" type="number" inputmode="numeric" min="0" step="10" value="600"><small>万円</small></label>
-      <label class="f">1銘柄の最大損失<select id="pRisk"><option value="0.5">スイング資金の0.5%</option><option value="1" selected>1%（おすすめ）</option><option value="1.5">1.5%</option><option value="2">2%（攻め）</option></select></label>
-      <label class="f">スイングの銘柄数<select id="pN"><option value="0">地合いで自動（3〜5）</option><option value="3">3銘柄</option><option value="4">4銘柄</option><option value="5">5銘柄</option></select></label>
+      <label class="f">1銘柄の最大損失<select id="pRisk"><option value="0.5">スイング資金の0.5%</option><option value="0.75" selected>0.75%（おすすめ）</option><option value="1">1%</option><option value="1.5">1.5%（攻め）</option></select></label>
+      <label class="f">スイングの銘柄数<select id="pN"><option value="6" selected>6銘柄（おすすめ）</option><option value="4">4銘柄</option><option value="5">5銘柄</option><option value="8">8銘柄</option></select></label>
       <label class="f">デイトレの最低株価<select id="pMinPx"><option value="0">指定なし</option><option value="500">500円以上</option><option value="1000" selected>1,000円以上</option><option value="3000">3,000円以上</option></select></label>
     </div>
     <div class="grid" id="trFilt" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
@@ -1499,7 +1499,7 @@ if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)&&!/claude\.
 const TR={d:null,l:null,k:'plan',loaded:0,timer:null,err:''};
 const TR_INFO={
   demo:'厳選プランの「📝 デモで記録」で、実際に買ったつもりの記録を付けます。記録した日の終値で買ったとみなし、毎日16時の株価で「損切り」「終値が25日線割れ」「時間切れ（8週間）」を自動で判定します。記録はこの端末だけに保存されます。',
-  plan:'資金と損切りの幅から、銘柄と株数まで決めます。デイトレは「値幅が大きい×キオクシアに似た動き×売買代金」の上位5銘柄（場中は当日の勢いで並べ替え）。スイングは過去3年の検証でプラスだったルール（25日線上抜け×追い風×TOPIXより強い）だけで選び、業種と値動きが重ならないよう3〜5銘柄に分散します。',
+  plan:'資金と損切りの幅から、銘柄と株数まで決めます。デイトレは「値幅が大きい×キオクシアに似た動き×売買代金」の上位5銘柄（場中は当日の勢いで並べ替え）。スイングは10年分の検証で選んだルール「決算後の上昇」だけで選び、同じ業種が重ならないよう最大6銘柄に分散します。',
   sim:'キオクシア（285A）と直近60日の値動きの相関が0.5以上で、株価1,000円以上・売買代金20億円以上の銘柄です。相関1.0に近いほど同じように動きます。',
   live:'場中の値動きです（約20分遅れ）。前日に選んだ「デイトレ監視リスト」の中から、出来高が普段より多く、値上がりしている順に並べます。「前日高値超え」「VWAP上」「出来高急増」がそろう銘柄が、勢いのある候補です。',
   day:'翌日のデイトレ監視リストです。売買代金が1日平均5億円以上（すぐ売り買いできる）、かつ1日の平均値幅が2.5%以上（値動きが大きい）の銘柄を、値幅×売買代金の大きい順に並べます。',
@@ -1606,9 +1606,9 @@ function bindCopy(root){root.querySelectorAll('.trcopy').forEach(bt=>bt.onclick=
     bt.textContent=ok?'✓ コピー済み':code;setTimeout(()=>{bt.textContent='📋 コピー';},2000);});}
 const xBtn=x=>`<a class="btn ghost sm" href="https://x.com/search?q=${encodeURIComponent(x.name.replace(/[ 　]/g,'')+' OR '+x.code)}&f=live" target="_blank" rel="noopener">Xの反応</a>`;
 /* ---- 厳選プラン ---- */
-const PLAN_KEY='kabu-trade-plan';
+const PLAN_KEY='kabu-trade-plan2';
 function planCfg(){return {day:clampNum($('#pDay').value,0,1e5,400)*1e4,swing:clampNum($('#pSwing').value,0,1e5,600)*1e4,
-  risk:clampNum($('#pRisk').value,0.1,10,1)/100,minPx:clampNum($('#pMinPx').value,0,1e6,1000)};}
+  risk:clampNum($('#pRisk').value,0.1,10,0.75)/100,minPx:clampNum($('#pMinPx').value,0,1e6,1000)};}
 function rets(sp){const c=(sp&&sp.c)||[],o=[];for(let i=1;i<c.length;i++)o.push(c[i]!=null&&c[i-1]?c[i]/c[i-1]-1:null);return o;}
 function corr(a,b){const n=Math.min(a.length,b.length);let xs=[],ys=[];for(let i=0;i<n;i++){const x=a[a.length-n+i],y=b[b.length-n+i];if(x!=null&&y!=null){xs.push(x);ys.push(y);}}
   if(xs.length<20)return 0;const mx=xs.reduce((p,q)=>p+q)/xs.length,my=ys.reduce((p,q)=>p+q)/ys.length;let sxy=0,sx=0,sy=0;
@@ -1626,41 +1626,38 @@ function pickDay(cfg){
     return {...x,lv,sc,sh};}).filter(x=>x.sh>=100).sort((a,b)=>b.sc-a.sc);
   return xs.slice(0,5);
 }
-/* スイング：過去3年の検証で選んだルール
-   25日線上抜け（出来高1.5倍以上）× 地合いが追い風 × TOPIXより強い（60日で+5%以上）
-   損切り＝終値−値幅（ATR）の2倍の逆指値、売り＝終値が25日線を割ったら翌朝、最長8週間 */
-const RULE={kind:'25日線上抜け',ex:'E3',hold:40,vr:2.0};
-function ruleStat(f){const B=TR.b;
-  if(f==='F3'&&B&&B.sens){const g=B.sens.find(g=>g.vr===RULE.vr&&g.atr===2&&g.ma===25&&g.tp==null);if(g)return {...g,is:{avg:g.is},oos:{avg:g.oos}};}   // 出来高2倍以上（近い条件の検証から）
-  const ff=f==='F3old'?'F3':f;
-  return B&&B.grid?B.grid.find(g=>g.kind===RULE.kind&&g.ex===RULE.ex&&g.filter===ff&&(g.side||'long')==='long'):null;}
+/* スイング：10年分（2017〜2026年・上場廃止を含む全銘柄）の検証で選んだルール「決算後の上昇」
+   決算発表日と翌日の2日間で、出来高の倍率が大きい方の日が 前日比プラス・陽線・出来高1.5倍以上
+   × TOPIXより60日で+5%以上強い × 売買代金20億円以上 × 前の決算では合図が出ていない（初回）
+   翌朝の寄付で買い、損切り＝合図の終値−値幅2倍、売り＝終値が25日線を割った翌朝、最長8週間 */
+const RULE={hold:40,stat:{avg:1.40,win:39.4,pf:1.45,n:1210,days:17,is:2.10,oos:0.85}};
+const planN=()=>+$('#pN').value||6;
+function swingWhy(x){const w=[];
+  if(x.age>0)w.push(`合図から${x.age}営業日たっている`);
+  if(x.first===false)w.push('前の決算でも合図（2回連続）');
+  if(x.rs==null||x.rs<5)w.push('TOPIXより弱い');
+  if((x.tv||0)<20)w.push('売買代金が20億円未満');
+  return w;}
 function pickSwing(cfg,N){
-  const d=TR.d||{},m=d.market,tail=m&&m.state==='追い風',pool=[];
-  (d.breakout||[]).forEach(x=>{if(x.sig!==RULE.kind||(x.tv||0)<5||!x.atr)return;
-    const atrY=x.c*x.atr/100,stop=x.c-2*atrY;if(!(stop>0))return;
-    const strong=x.rs!=null&&x.rs>=5,vol=(x.vr||0)>=RULE.vr;
-    pool.push({...x,stop,risk1:x.c-stop,strong,vol,ok:strong&&tail&&vol,f:strong?(tail?(vol?'F3':'FV'):'F2'):(tail?'F1':'F0')});});
-  pool.sort((a,b)=>(b.ok-a.ok)||(b.strong-a.strong)||(b.vol-a.vol)||((b.rs??-99)-(a.rs??-99)));
+  const d=TR.d||{},pool=[];
+  (d.pead||[]).forEach(x=>{const risk1=x.c-x.stop;if(!(x.stop>0)||!(risk1>0))return;
+    const why=swingWhy(x);pool.push({...x,risk1,why,ok:!why.length});});
+  pool.sort((a,b)=>(b.ok-a.ok)||(a.why.length-b.why.length)||(a.age-b.age)||((b.rs??-99)-(a.rs??-99)));
   const per=cfg.swing/N,riskCap=cfg.swing*cfg.risk,picked=[],skipped=[];
   for(const x of pool){
-    if(picked.length>=N)break;
-    if(picked.some(p=>p.sector===x.sector)){skipped.push([x,'同じ業種']);continue;}
-    const r=rets(x.spark);if(picked.some(p=>corr(r,rets(p.spark))>0.7)){skipped.push([x,'値動きが似ている']);continue;}
+    if(picked.length>=N){skipped.push([x,x.ok?'銘柄数の上限':x.why.join('・')]);continue;}
+    if(picked.some(p=>p.ok&&p.sector===x.sector)&&x.ok){skipped.push([x,'同じ業種']);continue;}
+    if(!x.ok&&picked.filter(p=>!p.ok).length>=3){skipped.push([x,x.why.join('・')]);continue;}
     const sh=Math.floor(Math.min(per/x.c,riskCap/x.risk1)/100)*100;
     if(sh<100){skipped.push([x,'100株でも予算か損失の上限を超える']);continue;}
     picked.push({...x,sh});
   }
-  // 余った資金で、順位の高い銘柄から100株ずつ買い増す（損失の上限・1銘柄の予算の1.3倍・資金合計は守る）
-  let used=picked.reduce((a,x)=>a+x.sh*x.c,0),more=true;
-  while(more){more=false;
-    for(const x of picked){const add=100*x.c;
-      if(used+add<=cfg.swing&&(x.sh+100)*x.c<=per*1.3&&(x.sh+100)*x.risk1<=riskCap){x.sh+=100;used+=add;more=true;}}}
-  picked.forEach(x=>{const st=ruleStat(x.f==='FV'?'F3old':x.f)||ruleStat('F3old');x.amt=x.sh*x.c;x.loss=x.sh*x.risk1;x.st=st;x.exp=st?x.amt*st.avg/100:null;});
-  return {picked,skipped,per,riskCap,tail,okN:picked.filter(x=>x.ok).length};
+  picked.forEach(x=>{x.amt=x.sh*x.c;x.loss=x.sh*x.risk1;x.exp=x.ok?x.amt*RULE.stat.avg/100:null;});
+  return {picked,skipped,per,riskCap,okN:picked.filter(x=>x.ok).length,total:(d.pead||[]).length};
 }
 function renderPlan(){
   const cfg=planCfg(),d=TR.d||{},l=TR.l||{},m=d.market;
-  const nSel=+$('#pN').value,N=nSel||(!m?4:m.state==='追い風'?5:m.state==='逆風'?3:4);
+  const N=planN();
   const mk=m?`<span class="mkt ${m.state==='追い風'?'good':m.state==='逆風'?'bad':'mid'}">地合い：${m.state}（TOPIX ${fmtPct(m.d25)} vs 25日線）</span>`:'';
   const day=pickDay(cfg),sw=pickSwing(cfg,N);
   const liveOn=l.open&&(l.items||[]).length;
@@ -1674,46 +1671,45 @@ function renderPlan(){
         <div><span>売買代金（平均）</span><b>${x.tv}億円</b></div>${lv?`<div><span>出来高ペース</span><b>${lv.pace==null?'－':lv.pace.toFixed(1)+'倍'}</b></div>`:`<div><span>前日高値／安値</span><b>${fmtP(x.h)}／${fmtP(x.l)}</b></div>`}</div>
       <div class="tact"><button class="btn ghost sm trcopy" type="button" data-code="${esc(x.code)}">📋 コピー</button>${xBtn(x)}
         <a class="btn ghost sm" href="https://kabutan.jp/stock/news?code=${esc(x.code)}" target="_blank" rel="noopener">材料</a></div></div>`;}).join('');
-  const P=sw.picked,tot=P.reduce((a,x)=>a+x.amt,0),tl=P.reduce((a,x)=>a+x.loss,0),te=P.reduce((a,x)=>a+(x.exp||0),0);
-  const fl=f=>({F3:'ルールどおり',FV:'条件外：出来高が2倍未満',F2:'条件外：地合いが追い風でない',F1:'条件外：TOPIXより弱い',F0:'条件外：地合い・強さとも満たさない'})[f];
+  const P=sw.picked,OK=P.filter(x=>x.ok),tot=OK.reduce((a,x)=>a+x.amt,0),tl=OK.reduce((a,x)=>a+x.loss,0),te=OK.reduce((a,x)=>a+(x.exp||0),0);
   const swCards=P.map((x,i)=>`<div class="pc"><div class="tch"><span class="rk">${i+1}</span><b>${esc(x.name)}</b><span class="sub">${esc(x.code)}・${esc(x.sector)}</span>
       <span class="px">${fmtP(x.c)}円</span></div>
-      <div class="tags">${tag(x.sig)}<span class="tg ${x.ok?'good':'bad'}">${fl(x.f)}</span>${x.ok?'':'<span class="tg">デモで検証向き</span>'}</div>
+      <div class="tags">${tag(x.sig)}${x.ok?'<span class="tg good">ルールどおり（明日の寄付で買う）</span>':x.why.map(w=>`<span class="tg bad">条件外：${esc(w)}</span>`).join('')}${x.first_src==='推定'?'<span class="tg">初回かは推定</span>':''}</div>
       ${trSpark(x.spark,'swing')}
       <div class="tm"><div><span>株数</span><b class="big">${x.sh.toLocaleString()}株</b></div><div><span>金額</span><b>${yen(x.amt)}円</b></div>
         <div><span>損切り（逆指値）</span><b class="dn">${fmtP(x.stop)}（${fmtPct((x.stop/x.c-1)*100)}）</b></div><div><span>売る合図（終値）</span><b>25日線${fmtP(x.ma25)}割れ</b></div>
-        <div><span>損切り時の損失</span><b class="dn">−${man(x.loss)}</b></div><div><span>過去平均での見込み</span><b class="${cls(x.exp)}">${x.exp==null?'－':(x.exp>=0?'+':'−')+man(Math.abs(x.exp))}</b></div>
-        <div><span>TOPIXより</span><b class="${cls(x.rs)}">${x.rs==null?'－':fmtPct(x.rs)}（60日）</b></div><div><span>出来高</span><b>平均の${x.vr}倍</b></div>
-        <div><span>保有の目安</span><b>平均${x.st?Math.round(x.st.days):'－'}営業日</b></div><div><span>時間切れ（最長8週）</span><b>${fmtD(addBiz(d.asof,RULE.hold))}</b></div></div>
-      ${x.st?`<div class="bt">過去3年の同じ条件：1回平均<b class="${cls(x.st.avg)}">${fmtPct(x.st.avg,2)}</b>・勝率<b>${x.st.win}%</b>・PF ${x.st.pf??'－'}（${x.st.n}回／2026年 ${x.st.oos?fmtPct(x.st.oos.avg,2):'－'}）</div>`:''}
+        <div><span>損切り時の損失</span><b class="dn">−${man(x.loss)}</b></div><div><span>過去平均での見込み</span><b class="${cls(x.exp)}">${x.exp==null?'－':'+'+man(x.exp)}</b></div>
+        <div><span>決算発表日</span><b>${fmtD(x.earn)}</b></div><div><span>決算後2日間の上げ</span><b class="${cls(x.run)}">${fmtPct(x.run)}</b></div>
+        <div><span>TOPIXより（60日）</span><b class="${cls(x.rs)}">${x.rs==null?'－':fmtPct(x.rs)}</b></div><div><span>反応日の出来高</span><b>平均の${x.vr}倍</b></div>
+        <div><span>売買代金（平均）</span><b>${x.tv}億円</b></div><div><span>時間切れ（最長8週）</span><b>${fmtD(addBiz(x.sig_date,RULE.hold))}</b></div></div>
       <div class="tact"><button class="btn sm rec" type="button" data-i="${i}">📝 デモで記録</button><button class="btn ghost sm trcopy" type="button" data-code="${esc(x.code)}">📋 コピー</button>${xBtn(x)}
         <a class="btn ghost sm" href="https://kabutan.jp/stock/news?code=${esc(x.code)}" target="_blank" rel="noopener">材料</a></div></div>`).join('');
+  const up=d.upcoming||[];
   return `<div class="panel pl">${mk}<h3>デイトレ厳選 ${day.length}銘柄</h3>
     <p class="lead">${liveOn?`場中（${esc(l.asof.slice(11))}時点・約20分遅れ）の勢いで並べ替えています。`:'前日の値動きから選んだ「明日の監視候補」です。'}1回の売買は${man(cfg.day)}まで。上から順に板とXで勢いを確かめ、1〜2銘柄に絞って入ってください。損切り・利確の目安は1日の平均値幅の1/4・1/2（損益比1:2）です。損切りは逆指値で先に置いてください。</p>
     ${dayCards||'<p class="msg">条件に合う銘柄がありません（最低株価を下げると候補が増えます）。</p>'}</div>
-  <div class="panel pl"><h3>スイング厳選 ${sw.okN}銘柄${P.length>sw.okN?`＋条件外${P.length-sw.okN}`:''}（目安${N}銘柄）</h3>
+  <div class="panel pl"><h3>スイング厳選 ${sw.okN}銘柄${P.length>sw.okN?`＋条件外${P.length-sw.okN}`:''}（最大${N}銘柄）</h3>
     ${ruleBox()}
-    <p class="lead">${sw.tail?`今日は地合いが追い風です。ルールどおりの銘柄は買い候補です。`:`<b>今日は地合いが「${esc(m?m.state:'不明')}」のため、ルール上の新規買いはありません。</b>下はルールの一部を満たさない候補で、デモ記録で検証する用です。`}
-      1日に出る候補は0〜2件ほどなので、数日〜2週間かけて${N}銘柄まで積み上げます。1銘柄あたり最大${man(sw.per)}、損切りの損失は1銘柄${man(sw.riskCap)}以内です。</p>
-    ${swCards||'<p class="msg">今日は「25日線上抜け」の候補がありません。無理に買わず、現金で待つのもルールのうちです。</p>'}
-    ${P.length?`<div class="row" style="margin-top:8px"><button class="btn ghost sm" id="recAll" type="button">📝 ${P.length}銘柄をまとめてデモ記録</button></div>
-      <div class="psum"><div>合計金額<b>${man(tot)}</b></div><div>全部損切りの時<b class="dn">−${man(tl)}</b></div><div>過去平均での見込み<b class="${cls(te)}">${(te>=0?'+':'−')+man(Math.abs(te))}</b></div></div>
-      <div class="bt" style="margin-top:8px"><b>続けるための約束</b>：①1回の損失は資金の1%まで ②連敗は普通（過去最大${(((TR.b||{}).portfolio||[]).find(x=>x.risk===0.01&&x.slots===5)||{}).streak||'20'}連敗）なのでルールを変えない ③資金が最高値から−10%で1回のリスクを半分、−15%で1か月休んで見直す ④追い風でない日は買わない</div>
-      <p class="note">売り方：損切りは逆指値で注文時に置きます。利益は伸ばし、<b>終値が25日線を割った日の翌朝</b>に売ります（毎日16時以降にアプリで確認）。最長8週間で手仕舞い。祝日は日数に数えていない目安です。</p>`:''}
-    ${sw.skipped.length?`<details class="note" style="margin-top:8px"><summary>外した候補（${sw.skipped.length}件）</summary>${sw.skipped.slice(0,10).map(([x,why])=>`${esc(x.name)}（${esc(x.code)}）：${why}`).join('<br>')}</details>`:''}</div>`;
+    <p class="lead">${sw.okN?`<b>今日の合図が${sw.okN}件あります。</b>明日の寄付で買い、同時に損切りの逆指値を置きます。`:`<b>今日はルールどおりの買い候補がありません。</b>`}
+      合図は決算の時期（1月下旬〜2月、4月下旬〜5月、7月下旬〜8月、10月下旬〜11月）に集中し、それ以外の月はほとんど出ません。出ない時は現金で待つのがルールです。1銘柄あたり最大${man(sw.per)}、損切りの損失は1銘柄${yen(sw.riskCap)}円以内です。</p>
+    ${swCards||'<p class="msg">直近5営業日に「決算後の上昇」の合図はありません。</p>'}
+    ${P.length?`<div class="row" style="margin-top:8px"><button class="btn ghost sm" id="recAll" type="button">📝 ${P.length}銘柄をまとめてデモ記録</button></div>`:''}
+    ${OK.length?`<div class="psum"><div>合計金額（ルールどおり）<b>${man(tot)}</b></div><div>全部損切りの時<b class="dn">−${man(tl)}</b></div><div>過去平均での見込み<b class="up">+${man(te)}</b></div></div>`:''}
+    <div class="bt" style="margin-top:8px"><b>続けるための約束</b>：①1回の損失は資金の0.75%まで・同時に6銘柄まで・同じ業種は重ねない ②勝率は約4割。10連敗前後は普通にあるのでルールを変えない ③資金が最高値から−10%で1回のリスクを半分、−15%で1か月休んで見直す ④合図の翌朝に買えなかった銘柄は追いかけない</div>
+    <p class="note">売り方：損切りは逆指値で注文時に置きます。<b>終値が25日線を割った日の翌朝</b>に売ります（毎日16時以降にアプリで確認）。最長8週間で手仕舞い。祝日は日数に数えていない目安です。</p>
+    ${up.length?`<details class="note" style="margin-top:8px" ${sw.total?'':'open'}><summary>決算待ちリスト：10日以内に決算を迎える強い銘柄（${up.length}社）</summary>TOPIXより+5%以上強く、売買代金20億円以上の銘柄です。決算の翌営業日の16時以降に、合図が出たかを確認します。<br>${up.slice(0,40).map(x=>`${fmtD(x.date)}　${esc(x.name)}（${esc(x.code)}）　TOPIXより${fmtPct(x.rs)}`).join('<br>')}</details>`:''}
+    ${sw.skipped.length?`<details class="note" style="margin-top:8px"><summary>外した候補（${sw.skipped.length}件）</summary>${sw.skipped.slice(0,15).map(([x,why])=>`${esc(x.name)}（${esc(x.code)}）：${esc(why)}`).join('<br>')}</details>`:''}
+    <p class="note">決算日の出典：日本取引所グループ「決算発表予定日」（予定は変更されることがあります。${(d.earn_stocks||0).toLocaleString()}社分を収集済み）。</p></div>`;
 }
 /* ---- 期間の目安・時間切れ・過去の成績 ---- */
 function addBiz(ds,n){const d=new Date(ds+'T00:00:00');let k=0;while(k<n){d.setDate(d.getDate()+1);const w=d.getDay(),md=(d.getMonth()+1)*100+d.getDate();
   if(w!==0&&w!==6&&!(md===1231||md<=103))k++;}return d.toISOString().slice(0,10);}   // 土日と年末年始（12/31〜1/3）を除く
 const fmtD=ds=>{if(!ds)return '－';const d=new Date(ds+'T00:00:00');return `${d.getMonth()+1}/${d.getDate()}（${'日月火水木金土'[d.getDay()]}）`;};
-function portLine(){const P=(TR.b&&TR.b.portfolio)||[];const p=P.find(x=>x.rule==='採用ルール'&&x.risk===0.01&&x.slots===5);if(!p)return '';
-  return `<br><b>600万円・1回1%・同時5銘柄で回した場合</b>：年率${fmtPct(p.cagr)}、最大の落ち込み${p.maxdd}%、最悪の月${p.worst_m}%、最大${p.streak}連敗（年ごと ${Object.entries(p.by_year).map(([y,v])=>y+'年 '+fmtPct(v)).join('・')}）。平均と違い、実際の口座は年によって大きくぶれます。`;}
-function ruleBox(){const B=TR.b,g=ruleStat('F3');
-  if(!g)return '<p class="note">過去3年の検証結果を読み込み中です。</p>';
-  const row=(k,lab)=>{const r=ruleStat(k);return r?`<div>${lab}<b class="${cls(r.avg)}">平均${fmtPct(r.avg,2)}</b>勝率${r.win}%・${r.n}回・PF ${r.pf??'－'}</div>`:'';};
-  return `<div class="bt" style="margin:0 0 8px"><b>検証で選んだルール</b>：25日線を出来高2倍以上で上抜け × 地合いが追い風 × TOPIXより強い（60日で+5%以上）。損切りは値幅の2倍下、売りは終値が25日線を割った翌朝。
-    <div class="btbox">${row('F3','ルールどおり')}${row('F2','地合いが追い風でない時')}${row('F1','TOPIXより弱い銘柄')}${B.baseline?`<div>比較：条件なしで4週間<b class="${cls(B.baseline.avg)}">平均${fmtPct(B.baseline.avg,2)}</b>勝率${B.baseline.win}%</div>`:''}</div>
-    〜2025年 ${g.is?fmtPct(g.is.avg,2):'－'}／2026年（答え合わせ）${g.oos?fmtPct(g.oos.avg,2):'－'}。勝率は約3割で、小さく負けて大きく勝つ形です。${B.sens_both!=null?`近い条件${B.sens.length}通りのうち${B.sens_both}%が両期間ともプラス（たまたまではない目安）。`:''}${portLine()}<details style="display:inline"><summary>くわしく</summary>${esc((B.period||[]).join('〜'))}・${(B.stocks||0).toLocaleString()}銘柄。64通りの組み合わせから、〜2025年と2026年の両方でプラスだったものを選びました。費用（滑り各0.1%・信用金利年2.8%）込み。今上場している銘柄だけで検証しているため、実際よりやや良く出ます。</details></div>`;}
+function ruleBox(){const g=RULE.stat;
+  return `<div class="bt" style="margin:0 0 8px"><b>10年の検証で選んだルール「決算後の上昇」</b>：決算発表日と翌日の2日間に、出来高1.5倍以上の陽線で上げた銘柄を、その翌朝に買う。条件は TOPIXより60日で+5%以上強い・売買代金20億円以上・前の決算では合図が出ていない（初回）。損切りは値幅の2倍下、売りは終値が25日線を割った翌朝（最長8週間）。
+    <div class="btbox"><div>1回あたり<b class="up">平均${fmtPct(g.avg,2)}</b>勝率${g.win}%・${g.n.toLocaleString()}回・PF ${g.pf}</div><div>口座（600万円・1回0.75%・6銘柄）<b class="up">年率+8.2%</b>最大の落ち込み −9.3%</div>
+      <div>プラスの年<b>10年中8年</b>2018年 −2%・2026年 −1%</div><div>保有<b>平均${g.days}営業日</b>年に約125回の合図</div></div>
+    2017〜2021年 ${fmtPct(g.is,2)}／2022〜2026年 ${fmtPct(g.oos,2)}。後半ほど効き目が弱く、<b>現実的な目安は年率+6〜8%</b>です。<details style="display:inline"><summary>くわしく</summary>2017年4月〜2026年12月、上場廃止を含む全4,731銘柄で検証（費用：売買の滑り各0.1%・信用金利年2.8%込み）。回転を上げる売り方（3〜10日で売る・早い損切り・利確・ギャップアップ売り）や、長く持つ売り方、業績の条件、25日線上抜け・高値ブレイクも試しましたが、この形が一番安定していました。「初回のみ」は検証の途中で見つけた条件のため、実際の成績はこれより下がる可能性があります。過去の成績は将来を保証しません。</details></div>`;}
 /* ---- デモ記録 ---- */
 const DEMO_KEY='kabu-trade-demo';
 function demoLoad(){try{return JSON.parse(localStorage.getItem(DEMO_KEY)||'[]');}catch(e){return [];}}
@@ -1721,7 +1717,7 @@ function demoSave(a){try{localStorage.setItem(DEMO_KEY,JSON.stringify(a));}catch
 function demoAdd(x){const a=demoLoad(),d=TR.d||{};
   if(a.some(r=>r.code===x.code&&r.st==='open'))return false;
   a.push({id:Date.now()+'-'+x.code,code:x.code,name:x.name,sector:x.sector,sig:x.sig,date:d.asof,entry:x.c,sh:x.sh,stop:+x.stop.toFixed(1),
-    mode:'E3',rule:x.ok?'ルールどおり':'条件外',due:addBiz(d.asof,RULE.hold),reg:d.market&&d.market.state,st:'open',checked:d.asof});
+    mode:'E3',rule:x.ok?'ルールどおり':'条件外',due:addBiz(x.sig_date||d.asof,RULE.hold),reg:d.market&&d.market.state,st:'open',checked:d.asof});
   demoSave(a);return true;}
 function demoEval(){const a=demoLoad(),Q=TR.q;if(!Q||!Q.dates)return a;let ch=false;
   a.forEach(r=>{if(r.st!=='open')return;const rows=(Q.q||{})[r.code];if(!rows)return;
@@ -1761,7 +1757,7 @@ function bindDemo(){const root=$('#demoOut');
   root.querySelectorAll('.dmClose').forEach(b=>b.onclick=()=>{const a=demoLoad(),r=a.find(r=>r.id===b.dataset.id);if(!r)return;
     r.exit=demoPrice(r);r.exitDate=(TR.q&&TR.q.asof)||r.checked;r.why='手動で決済';r.st=r.exit>=r.entry?'win':'loss';demoSave(a);renderTrade();});
   root.querySelectorAll('.dmEntry').forEach(i=>i.onchange=()=>{const v=+i.value,a=demoLoad(),r=a.find(r=>r.id===i.dataset.id);if(!r||!(v>0))return;r.entry=v;demoSave(a);renderTrade();});}
-function bindRec(){const root=$('#planOut');let P=null;const get=()=>P||(P=pickSwing(planCfg(),+$('#pN').value||(()=>{const m=(TR.d||{}).market;return !m?4:m.state==='追い風'?5:m.state==='逆風'?3:4;})()).picked);
+function bindRec(){const root=$('#planOut');let P=null;const get=()=>P||(P=pickSwing(planCfg(),planN()).picked);
   root.querySelectorAll('.rec').forEach(b=>b.onclick=()=>{const x=get()[+b.dataset.i];if(!x)return;const ok=demoAdd(x);
     b.textContent=ok?'✓ 記録しました':'記録済み（保有中）';b.disabled=true;$('#trN-demo').textContent=demoLoad().length;});
   const all=$('#recAll');if(all)all.onclick=()=>{let n=0;get().forEach(x=>{if(demoAdd(x))n++;});all.textContent=`✓ ${n}件を記録しました`;all.disabled=true;
@@ -1772,8 +1768,8 @@ try{const v=JSON.parse(localStorage.getItem(PLAN_KEY)||'null');if(v){$('#pDay').
 ['#pDay','#pSwing','#pRisk','#pMinPx','#pN'].forEach(id=>$(id).addEventListener('change',()=>{savePlan();renderTrade();}));
 async function loadTrade(){
   const get=async f=>{try{const r=await fetch(f+'?t='+Date.now(),{cache:'no-store'});if(!r.ok)return null;return await r.json();}catch(e){return null;}};
-  const [d,l,b]=await Promise.all([get('trade.json'),get('trade_live.json'),get('backtest.json')]);
-  if(d)TR.d=d;if(l)TR.l=l;if(b)TR.b=b;
+  const [d,l]=await Promise.all([get('trade.json'),get('trade_live.json')]);
+  if(d)TR.d=d;if(l)TR.l=l;
   if(demoLoad().some(r=>r.st==='open')||TR.k==='demo')loadQuotes();
   TR.err=!d&&!l?'トレード候補のデータがまだありません。平日16時の自動更新のあとに表示されます。':'';
   TR.loaded=Date.now();renderTrade();
