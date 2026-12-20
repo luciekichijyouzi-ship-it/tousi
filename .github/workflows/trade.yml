@@ -5,7 +5,7 @@ on:
     - cron: "0 7 * * 1-5"    # 平日 16:00 JST（大引け15:30の後）。GitHubの混雑で10〜30分遅れることがあります
   push:
     branches: [main]
-    paths: [trade.py, .github/workflows/trade.yml]
+    paths: [trade.py, earn.py, .github/workflows/trade.yml]
   workflow_dispatch:
 
 permissions:
@@ -51,7 +51,7 @@ jobs:
         run: |
           git config user.name "screener-bot"
           git config user.email "bot@users.noreply.github.com"
-          for f in trade.json trade_quotes.json docs/trade.json docs/trade_quotes.json; do if [ -f "$f" ]; then git add "$f"; fi; done
+          for f in trade.json trade_quotes.json trade_earn.json docs/trade.json docs/trade_quotes.json docs/trade_earn.json; do if [ -f "$f" ]; then git add "$f"; fi; done
           git diff --cached --quiet && exit 0
           git commit -m "trade: $(TZ=Asia/Tokyo date +'%Y-%m-%d %H:%M')"
           for i in 1 2 3 4 5; do git pull --rebase origin ${{ github.ref_name }} && git push && exit 0; sleep $((i*7)); done

@@ -18,11 +18,14 @@ import pandas as pd
 import yfinance as yf
 
 import screen  # 上場銘柄一覧の取得・ログ・再試行を共用
+import earn    # 決算発表予定日（JPXの公開Excel）
 
 BASE = Path("docs") if Path("docs/index.html").exists() else Path(".")
 OUT_DAILY = BASE / "trade.json"
 OUT_LIVE = BASE / "trade_live.json"
 OUT_QUOTES = BASE / "trade_quotes.json"
+OUT_EARN = BASE / "trade_earn.json"
+PEAD_AGE = 5             # 合図から5営業日までは参考として残す
 QUOTE_DAYS = 15          # デモ記録の判定用に、直近15営業日の高値・安値・終値を残す
 QUOTE_KEEP = 75          # 候補に出てから75日（最長8週間の保有＋余裕）は株価を残す
 JST = dt.timezone(dt.timedelta(hours=9))
@@ -226,14 +229,145 @@ def daily():
     brk = sorted(keep(brk), key=lambda x: -(x["vr"] or 0))[:LIST_N]
     day = sorted(keep(day), key=lambda x: -x["score"])[:WATCH_N]
     sim = sorted(keep(sim), key=lambda x: -(x["kx"] or 0))[:SIM_N]
+    try:
+        pead, upcoming, n_earn = pead_all(data, info, mk, asof)
+    except Exception as e:
+        log(f"決算後の上昇の判定に失敗（続行）: {str(e)[:150]}")
+        pead, upcoming, n_earn = [], [], 0
     out = {"updated": dt.datetime.now(JST).strftime("%Y-%m-%d %H:%M"), "asof": asof_s,
            "scanned": len(data), "universe": int(len(uni)),
+           "pead": pead, "upcoming": upcoming, "earn_stocks": n_earn,
            "params": {"swing_min_tv": SWING_MIN_TV, "day_min_tv": DAY_MIN_TV, "day_min_atr": DAY_MIN_ATR},
            "ref": REF, "market": market_state(mk),
            "swing": swing, "breakout": brk, "daywatch": day, "similar": sim}
     save(OUT_DAILY, out)
-    safe_quotes(data, asof_s, [x["code"] for x in swing + brk + day + sim])
+    safe_quotes(data, asof_s, [x["code"] for x in swing + brk + day + sim + pead])
+    log(f"決算後の上昇 {len(pead)}件（うち今日の合図 {sum(1 for x in pead if x['age'] == 0)}）・決算待ち {len(upcoming)}社")
     log(f"完了：スイング{len(swing)}・初動{len(brk)}・デイトレ監視{len(day)}・似た動き{len(sim)}（{asof_s}、{(time.time() - t0) / 60:.1f}分）")
+
+
+# ---------- 決算後の上昇（10年の検証で選んだスイングのルール） ----------
+def _arr(d):
+    o, h, l, c, v = (d[k].astype(float).to_numpy() for k in ("Open", "High", "Low", "Close", "Volume"))
+    v = pd.Series(v).fillna(0).to_numpy()
+    v20 = pd.Series(v).shift(1).rolling(20).mean().to_numpy()
+    vr = [(a / b if b == b and b > 0 else 0.0) for a, b in zip(v, v20)]
+    return o, h, l, c, v, vr
+
+
+def pead_signal(o, c, vr, d, t):
+    """発表日 d と翌日 t(=d+1) のうち出来高の倍率が大きい日を反応日とし、その日が 前日比プラス・陽線・出来高1.5倍以上"""
+    if d < 1 or t >= len(c):
+        return None
+    k = d if vr[d] >= vr[t] else t
+    if c[k] > c[k - 1] and c[k] > o[k] and vr[k] >= 1.5:
+        return k
+    return None
+
+
+def prior_dates_yf(ticker):
+    """前回の決算日が手元にない時だけ、Yahoo Finance から探す（取れない銘柄もある）"""
+    try:
+        ed = yf.Ticker(ticker).get_earnings_dates(limit=8)
+        return [x.tz_convert(JST).date() for x in ed.index] if ed is not None and len(ed) else []
+    except Exception:
+        return []
+
+
+def pead_scan(ticker, d, dates, mk_close, today_i=None):
+    """直近の決算に対する合図を探す。戻り値：合図の内容（なければ None）と、今日時点の強さ・売買代金"""
+    n = len(d)
+    if n < 120:
+        return None, None
+    idx = [x.date() for x in d.index]
+    o, h, l, c, v, vr = _arr(d)
+    C = pd.Series(c)
+    tv = float((C * pd.Series(v)).rolling(20).mean().iloc[-1])
+    mk = mk_close.reindex(d.index).ffill() if mk_close is not None else None
+
+    def rs_at(i):
+        if mk is None or i < 61 or not c[i - 60] or not mk.iloc[i - 60]:
+            return None
+        return ((c[i] / c[i - 60] - 1) - (float(mk.iloc[i]) / float(mk.iloc[i - 60]) - 1)) * 100
+
+    quick = {"tv": r(tv / 1e8, 1), "rs": r(rs_at(n - 1), 1)}
+    pos = lambda day: next((i for i, x in enumerate(idx) if x >= day), None)
+    hit = None
+    for day in sorted(dates, reverse=True):
+        di = pos(day)
+        if di is None:
+            continue
+        t = di + 1
+        if t > n - 1 or n - 1 - t > PEAD_AGE:
+            continue
+        k = pead_signal(o, c, vr, di, t)
+        if k is not None:
+            hit = (di, t, k, day)
+        break                                   # 一番新しい決算だけを見る
+    if not hit:
+        return None, quick
+    di, t, k, day = hit
+    tr = pd.concat([d["High"] - d["Low"], (d["High"] - d["Close"].shift(1)).abs(), (d["Low"] - d["Close"].shift(1)).abs()], axis=1).max(axis=1)
+    atr = float(tr.rolling(14).mean().iloc[t])
+    ma25 = C.rolling(25).mean()
+    if not (math.isfinite(atr) and atr > 0 and c[t] >= MIN_PRICE and tv >= SWING_MIN_TV):
+        return None, quick
+    # 初回かどうか：前の決算（40〜90営業日前）でも合図が出ていたら「2回連続」
+    first, src = None, None
+    prev = [x for x in dates if x < day]
+    cand = [pos(x) for x in prev]
+    cand = [x for x in cand if x is not None and 40 <= t - (x + 1) <= 90]
+    if not cand and (rs_at(t) or -99) >= 5 and tv >= 20e8:
+        cand = [pos(x) for x in prior_dates_yf(ticker) if x < day]
+        cand = [x for x in cand if x is not None and 40 <= t - (x + 1) <= 90]
+        src = "Yahoo" if cand else None
+    else:
+        src = "JPX" if cand else None
+    if cand:
+        pd_ = max(cand)
+        first = pead_signal(o, c, vr, pd_, pd_ + 1) is None
+    else:                                       # 前回の決算日が分からない：大きく買われた日があったかで推定
+        lo, hi = max(1, t - 90), t - 40
+        spike = any(c[i] > c[i - 1] * 1.03 and c[i] > o[i] and vr[i] >= 2 for i in range(lo, hi + 1))
+        first, src = (not spike), "推定"
+    sig = {"sig": "決算後の上昇", "earn": day.isoformat(), "sig_date": str(idx[t]), "age": int(n - 1 - t), "ct": r(c[t]),
+           "stop": r(c[t] - 2 * atr), "atr": r(atr / c[t] * 100, 2), "vr": r(vr[k], 2), "run": r((c[t] / c[di - 1] - 1) * 100, 1),
+           "rs": r(rs_at(t), 1), "tv": r(tv / 1e8, 1), "first": bool(first), "first_src": src,
+           "c": r(c[-1]), "chg": r((c[-1] / c[-2] - 1) * 100, 2), "ma25": r(float(ma25.iloc[-1])),
+           "spark": {"c": [r(x) for x in c[-60:]], "m": [r(x) for x in ma25.iloc[-60:]]}}
+    return sig, quick
+
+
+def pead_all(data, info, mk, asof):
+    """決算後の上昇の合図と、これから決算を迎える監視銘柄"""
+    try:
+        store = earn.update(OUT_EARN)
+    except Exception as e:
+        log(f"決算発表予定日の更新に失敗（続行）: {str(e)[:120]}")
+        store = {}
+    mk_close = mk["Close"].astype(float) if mk is not None else None
+    today = asof.date() if asof is not None else dt.datetime.now(JST).date()
+    sigs, upcoming = [], []
+    for t, d in data.items():
+        code = t[:-2]
+        ds = [dt.date.fromisoformat(x) for x in store.get(code, [])]
+        if not ds or str(d.index[-1])[:10] != str(asof)[:10]:
+            continue
+        try:
+            sig, quick = pead_scan(t, d, [x for x in ds if x <= today], mk_close)
+        except Exception as e:
+            log(f"{t}: 決算後の判定ができません {str(e)[:80]}")
+            continue
+        row = info[t]
+        meta = {"code": code, "name": str(row.name), "sector": str(row.sector), "mkt": short_market(row.market)}
+        if sig:
+            sigs.append({**meta, **sig})
+        nxt = [x for x in ds if today < x <= today + dt.timedelta(days=10)]
+        if nxt and quick and (quick["tv"] or 0) >= 20 and (quick["rs"] or -99) >= 5:
+            upcoming.append({**meta, "date": min(nxt).isoformat(), **quick})
+    sigs.sort(key=lambda x: (x["age"], not x["first"], -(x["rs"] or -99)))
+    upcoming.sort(key=lambda x: (x["date"], -(x["rs"] or 0)))
+    return sigs[:80], upcoming[:60], len(store)
 
 
 def safe_quotes(data, asof_s, codes):
